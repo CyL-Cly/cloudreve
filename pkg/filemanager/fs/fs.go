@@ -301,6 +301,16 @@ type (
 		ExpireAt            time.Time
 		EncryptionSupported []types.Cipher
 		ClientSideEncrypted bool // Whether the file stream is already encrypted by client side.
+		// ContentHash is the whole-file digest computed by the client. Only used by
+		// storage policies that must submit a checksum before the upload starts.
+		ContentHash string
+		// ClientChunkSize is the chunk size the client used when computing PartHashes.
+		ClientChunkSize int64
+		// PartHashes holds the SHA-256 chaining state after each chunk boundary
+		// (state after chunk i, i.e. the prefix of the first i+1 chunks is NOT included;
+		// index 0 holds the state after the first chunk). Only used by policies that
+		// need to submit incremental hash context per part.
+		PartHashes [][8]uint32
 	}
 
 	// FsOption options for underlying file system.

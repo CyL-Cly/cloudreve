@@ -257,6 +257,11 @@ func (f *DBFS) PrepareUpload(ctx context.Context, req *fs.UploadRequest, opts ..
 			EntityType:          req.Props.EntityType,
 			Metadata:            req.Props.Metadata,
 			ClientSideEncrypted: req.Props.ClientSideEncrypted,
+			// 以下字段用于需要在创建会话时预提交摘要的存储策略（如 139 云盘），
+			// 必须随会话持久化，CompleteUpload 阶段才能取到。
+			ContentHash:     req.Props.ContentHash,
+			ClientChunkSize: req.Props.ClientChunkSize,
+			PartHashes:      req.Props.PartHashes,
 		},
 		FileID:         fileId,
 		NewFileCreated: !fileExisted,

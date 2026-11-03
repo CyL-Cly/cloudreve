@@ -50,6 +50,16 @@ func FrontendFileHandler(dep dependency.Dep) gin.HandlerFunc {
 			return
 		}
 
+		// 缺失的构建产物必须返回 404，不能回退到 index.html：
+		// 前端升级后 chunk 哈希会变，浏览器若还持有旧入口 bundle，会请求旧的
+		// /assets/xxx.js；此时返回 HTML 会让动态 import 失败并报
+		// "Failed to fetch dynamically imported module"。返回 404 至少语义正确。
+		if strings.HasPrefix(path, "/assets/") && !fs.Exists("/", path) {
+			c.Status(http.StatusNotFound)
+			c.Abort()
+			return
+		}
+
 		// 不存在的路径和index.html均返回index.html
 		if (path == "/index.html") || (path == "/") || !fs.Exists("/", path) {
 			// 读取、替换站点设置

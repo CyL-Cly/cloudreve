@@ -108,9 +108,10 @@ var (
 type CronType string
 
 var (
-	CronTypeEntityCollect    = CronType("entity_collect")
-	CronTypeTrashBinCollect  = CronType("trash_bin_collect")
-	CronTypeOauthCredRefresh = CronType("oauth_cred_refresh")
+	CronTypeEntityCollect      = CronType("entity_collect")
+	CronTypeTrashBinCollect    = CronType("trash_bin_collect")
+	CronTypeOauthCredRefresh   = CronType("oauth_cred_refresh")
+	CronTypeYun139TokenRefresh = CronType("yun139_token_refresh")
 )
 
 type Theme struct {

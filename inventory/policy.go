@@ -34,6 +34,8 @@ type (
 		GetPolicyByID(ctx context.Context, id int) (*ent.StoragePolicy, error)
 		// UpdateAccessKey updates the access key of the storage policy. It also clear related cache in KV.
 		UpdateAccessKey(ctx context.Context, policy *ent.StoragePolicy, token string) error
+		// UpdateSecretKey updates the secret key of the storage policy. It also clear related cache in KV.
+		UpdateSecretKey(ctx context.Context, policy *ent.StoragePolicy, secret string) error
 		// ListPolicyByType returns the storage policies by type.
 		ListPolicyByType(ctx context.Context, t types.PolicyType) ([]*ent.StoragePolicy, error)
 		// ListPolicies returns the storage policies with pagination.
@@ -195,11 +197,22 @@ func (c *storagePolicyClient) UpdateAccessKey(ctx context.Context, policy *ent.S
 		return fmt.Errorf("faield to update access key in DB: %w", err)
 	}
 
-	// Clear cache
-	if err := c.cache.Delete(StoragePolicyCacheKey, strconv.Itoa(policy.ID)); err != nil {
-		return fmt.Errorf("failed to clear storage policy cache: %w", err)
+	return c.dropPolicyCache(policy.ID)
+}
+
+func (c *storagePolicyClient) UpdateSecretKey(ctx context.Context, policy *ent.StoragePolicy, secret string) error {
+	_, err := c.client.StoragePolicy.UpdateOne(policy).SetSecretKey(secret).Save(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to update secret key in DB: %w", err)
 	}
 
+	return c.dropPolicyCache(policy.ID)
+}
+
+func (c *storagePolicyClient) dropPolicyCache(policyID int) error {
+	if err := c.cache.Delete(StoragePolicyCacheKey, strconv.Itoa(policyID)); err != nil {
+		return fmt.Errorf("failed to clear storage policy cache: %w", err)
+	}
 	return nil
 }
 

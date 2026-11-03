@@ -105,6 +105,9 @@ type (
 		ChunkConcurrency int `json:"chunk_concurrency,omitempty"`
 		// Whether to enable file encryption.
 		Encryption bool `json:"encryption,omitempty"`
+		// YunChannel 中国移动云盘(139)的渠道号，须与登录令牌内嵌的渠道一致。
+		// 留空时使用官方 App 渠道号 10000023。
+		YunChannel string `json:"yun_channel,omitempty"`
 	}
 
 	FileType         int
@@ -309,6 +312,7 @@ const (
 	PolicyTypeOd     = "onedrive"
 	PolicyTypeRemote = "remote"
 	PolicyTypeObs    = "obs"
+	PolicyTypeYun139 = "yun139"
 )
 
 const (

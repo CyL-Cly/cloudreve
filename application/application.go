@@ -18,6 +18,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/pkg/crontab"
 	"github.com/cloudreve/Cloudreve/v4/pkg/email"
 	"github.com/cloudreve/Cloudreve/v4/pkg/filemanager/driver/onedrive"
+	"github.com/cloudreve/Cloudreve/v4/pkg/filemanager/driver/yun139"
 	"github.com/cloudreve/Cloudreve/v4/pkg/logging"
 	"github.com/cloudreve/Cloudreve/v4/pkg/setting"
 	"github.com/cloudreve/Cloudreve/v4/pkg/util"
@@ -99,6 +100,9 @@ func (s *server) Start() error {
 			cred := dep.CredManager()
 			cred.RefreshAll(ctx)
 		})
+
+		// 139 云盘登录令牌约 30 天过期，定期刷新可把到期时间重置为当前 + 30 天。
+		crontab.Register(setting.CronTypeYun139TokenRefresh, yun139.RefreshStoredTokens)
 
 		// Initialize email queue before user traffic starts.
 		_ = s.dep.EmailClient(context.Background())

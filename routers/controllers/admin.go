@@ -217,6 +217,29 @@ func AdminGetSharePointDriverRoot(c *gin.Context) {
 	c.JSON(200, serializer.Response{Data: res})
 }
 
+// AdminYun139SendCode 发送 139 云盘登录短信验证码
+func AdminYun139SendCode(c *gin.Context) {
+	service := ParametersFromContext[*admin.Yun139SendCodeService](c, admin.Yun139SendCodeParamCtx{})
+	if err := service.Send(c); err != nil {
+		c.JSON(200, serializer.Err(c, err))
+		return
+	}
+
+	c.JSON(200, serializer.Response{})
+}
+
+// AdminYun139Login 用短信验证码换取 139 云盘凭证
+func AdminYun139Login(c *gin.Context) {
+	service := ParametersFromContext[*admin.Yun139LoginService](c, admin.Yun139LoginParamCtx{})
+	res, err := service.Login(c)
+	if err != nil {
+		c.JSON(200, serializer.Err(c, err))
+		return
+	}
+
+	c.JSON(200, serializer.Response{Data: res})
+}
+
 func AdminDeletePolicy(c *gin.Context) {
 	service := ParametersFromContext[*admin.SingleStoragePolicyService](c, admin.GetStoragePolicyParamCtx{})
 	err := service.Delete(c)

@@ -1,0 +1,31 @@
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/application/dependency/dependency.go:302] Logger initialized with LogLevel="info".
+
+   ___ _                 _                    
+  / __\ | ___  _   _  __| |_ __ _____   _____ 
+ / /  | |/ _ \| | | |/ _  | '__/ _ \ \ / / _ \	
+/ /___| | (_) | |_| | (_| | | |  __/\ V /  __/
+\____/|_|\___/ \__,_|\__,_|_|  \___| \_/ \___|
+
+   V4.14.0  Commit #000000  Pro=false
+================================================
+
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/inventory/client.go:49] Initializing database connection...
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/inventory/client.go:77] Connect to SQLite database "E:\\code\\go\\cloudreve\\data\\cloudreve.db".
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/inventory/client.go:40] Database schema is up to date.
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/email/smtp.go:115] Initializing and starting SMTP email pool...
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/queue/queue.go:125] Resumed 0 tasks from DB.
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/queue/queue.go:130] Queue "MediaMetadataQueue" started with 30 workers.
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/queue/queue.go:130] Queue "EntityRecycleQueue" started with 5 workers.
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/queue/queue.go:125] Resumed 0 tasks from DB.
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/queue/queue.go:130] Queue "IoIntenseQueue" started with 30 workers.
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/queue/queue.go:125] Resumed 0 tasks from DB.
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/queue/queue.go:130] Queue "RemoteDownloadQueue" started with 5 workers.
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/crontab/crontab.go:46] Initialize crontab jobs...
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/queue/queue.go:125] Resumed 0 tasks from DB.
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/crontab/crontab.go:61] Cron task entity_collect started with config "@every 15m"
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/crontab/crontab.go:61] Cron task trash_bin_collect started with config "@every 33m"
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/crontab/crontab.go:61] Cron task oauth_cred_refresh started with config "@every 230h"
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/crontab/crontab.go:61] Cron task yun139_token_refresh started with config "@hourly"
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/pkg/queue/queue.go:130] Queue "ThumbQueue" started with 15 workers.
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/routers/router.go:35] Current running mode: Master.
+[Info]	 2026-11-03 22:25:43 [github.com/cloudreve/Cloudreve/v4/application/application.go:178] Listening to ":5213"

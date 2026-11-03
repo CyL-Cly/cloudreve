@@ -31,6 +31,14 @@ type (
 		EntityType          string            `json:"entity_type" binding:"eq=|eq=live_photo|eq=version"`
 		EncryptionSupported []types.Cipher    `json:"encryption_supported"`
 		Previous            string            `json:"previous" form:"previous"`
+		// ContentHash 客户端计算的全文件 SHA-256（hex）。仅创建会话时即要求提交摘要的
+		// 存储策略需要（如中国移动云盘），缺省时该策略的直传会直接报错。
+		ContentHash string `json:"content_hash" binding:"max=128"`
+		// ChunkSize 客户端计算 PartHashes 时采用的分片大小，需与驱动侧保持一致。
+		ChunkSize int64 `json:"chunk_size" binding:"min=0"`
+		// PartHashes 各分片前缀的 SHA-256 链式状态。第 i 个元素对应第 i+2 个分片的
+		// parallelHashCtx，长度应为 ceil(size/ChunkSize)-1。
+		PartHashes [][8]uint32 `json:"part_hashes" binding:"max=4096"`
 	}
 )
 
@@ -77,6 +85,9 @@ func (service *CreateUploadSessionService) Create(c context.Context) (*UploadSes
 			PreferredStoragePolicy: policyId,
 			EncryptionSupported:    service.EncryptionSupported,
 			ClientSideEncrypted:    len(service.EncryptionSupported) > 0,
+			ContentHash:            service.ContentHash,
+			ClientChunkSize:        service.ChunkSize,
+			PartHashes:             service.PartHashes,
 		},
 	}
 
