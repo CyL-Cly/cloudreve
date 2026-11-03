@@ -418,6 +418,10 @@ func init() {
 	userDescSettings := userFields[7].Descriptor()
 	// user.DefaultSettings holds the default value on creation for the settings field.
 	user.DefaultSettings = userDescSettings.Default.(*types.UserSetting)
+	// userDescSSOSub is the schema descriptor for sso_sub field.
+	userDescSSOSub := userFields[8].Descriptor()
+	// user.SSOSubValidator is a validator for the "sso_sub" field. It is called by the builders before save.
+	user.SSOSubValidator = userDescSSOSub.Validators[0].(func(string) error)
 }
 
 const (

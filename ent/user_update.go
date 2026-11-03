@@ -199,6 +199,26 @@ func (uu *UserUpdate) ClearSettings() *UserUpdate {
 	return uu
 }
 
+// SetSSOSub sets the "sso_sub" field.
+func (uu *UserUpdate) SetSSOSub(s string) *UserUpdate {
+	uu.mutation.SetSSOSub(s)
+	return uu
+}
+
+// SetNillableSSOSub sets the "sso_sub" field if the given value is not nil.
+func (uu *UserUpdate) SetNillableSSOSub(s *string) *UserUpdate {
+	if s != nil {
+		uu.SetSSOSub(*s)
+	}
+	return uu
+}
+
+// ClearSSOSub clears the value of the "sso_sub" field.
+func (uu *UserUpdate) ClearSSOSub() *UserUpdate {
+	uu.mutation.ClearSSOSub()
+	return uu
+}
+
 // SetGroupUsers sets the "group_users" field.
 func (uu *UserUpdate) SetGroupUsers(i int) *UserUpdate {
 	uu.mutation.SetGroupUsers(i)
@@ -582,6 +602,11 @@ func (uu *UserUpdate) check() error {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "User.status": %w`, err)}
 		}
 	}
+	if v, ok := uu.mutation.SSOSub(); ok {
+		if err := user.SSOSubValidator(v); err != nil {
+			return &ValidationError{Name: "sso_sub", err: fmt.Errorf(`ent: validator failed for field "User.sso_sub": %w`, err)}
+		}
+	}
 	if _, ok := uu.mutation.GroupID(); uu.mutation.GroupCleared() && !ok {
 		return errors.New(`ent: clearing a required unique edge "User.group"`)
 	}
@@ -647,6 +672,12 @@ func (uu *UserUpdate) sqlSave(ctx context.Context) (n int, err error) {
 	}
 	if uu.mutation.SettingsCleared() {
 		_spec.ClearField(user.FieldSettings, field.TypeJSON)
+	}
+	if value, ok := uu.mutation.SSOSub(); ok {
+		_spec.SetField(user.FieldSSOSub, field.TypeString, value)
+	}
+	if uu.mutation.SSOSubCleared() {
+		_spec.ClearField(user.FieldSSOSub, field.TypeString)
 	}
 	if uu.mutation.GroupCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -1218,6 +1249,26 @@ func (uuo *UserUpdateOne) ClearSettings() *UserUpdateOne {
 	return uuo
 }
 
+// SetSSOSub sets the "sso_sub" field.
+func (uuo *UserUpdateOne) SetSSOSub(s string) *UserUpdateOne {
+	uuo.mutation.SetSSOSub(s)
+	return uuo
+}
+
+// SetNillableSSOSub sets the "sso_sub" field if the given value is not nil.
+func (uuo *UserUpdateOne) SetNillableSSOSub(s *string) *UserUpdateOne {
+	if s != nil {
+		uuo.SetSSOSub(*s)
+	}
+	return uuo
+}
+
+// ClearSSOSub clears the value of the "sso_sub" field.
+func (uuo *UserUpdateOne) ClearSSOSub() *UserUpdateOne {
+	uuo.mutation.ClearSSOSub()
+	return uuo
+}
+
 // SetGroupUsers sets the "group_users" field.
 func (uuo *UserUpdateOne) SetGroupUsers(i int) *UserUpdateOne {
 	uuo.mutation.SetGroupUsers(i)
@@ -1614,6 +1665,11 @@ func (uuo *UserUpdateOne) check() error {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "User.status": %w`, err)}
 		}
 	}
+	if v, ok := uuo.mutation.SSOSub(); ok {
+		if err := user.SSOSubValidator(v); err != nil {
+			return &ValidationError{Name: "sso_sub", err: fmt.Errorf(`ent: validator failed for field "User.sso_sub": %w`, err)}
+		}
+	}
 	if _, ok := uuo.mutation.GroupID(); uuo.mutation.GroupCleared() && !ok {
 		return errors.New(`ent: clearing a required unique edge "User.group"`)
 	}
@@ -1696,6 +1752,12 @@ func (uuo *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) 
 	}
 	if uuo.mutation.SettingsCleared() {
 		_spec.ClearField(user.FieldSettings, field.TypeJSON)
+	}
+	if value, ok := uuo.mutation.SSOSub(); ok {
+		_spec.SetField(user.FieldSSOSub, field.TypeString, value)
+	}
+	if uuo.mutation.SSOSubCleared() {
+		_spec.ClearField(user.FieldSSOSub, field.TypeString)
 	}
 	if uuo.mutation.GroupCleared() {
 		edge := &sqlgraph.EdgeSpec{

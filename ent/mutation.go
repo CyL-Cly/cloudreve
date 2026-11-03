@@ -15069,6 +15069,7 @@ type UserMutation struct {
 	two_factor_secret   *string
 	avatar              *string
 	settings            **types.UserSetting
+	sso_sub             *string
 	clearedFields       map[string]struct{}
 	group               *int
 	clearedgroup        bool
@@ -15680,6 +15681,55 @@ func (m *UserMutation) ResetSettings() {
 	delete(m.clearedFields, user.FieldSettings)
 }
 
+// SetSSOSub sets the "sso_sub" field.
+func (m *UserMutation) SetSSOSub(s string) {
+	m.sso_sub = &s
+}
+
+// SSOSub returns the value of the "sso_sub" field in the mutation.
+func (m *UserMutation) SSOSub() (r string, exists bool) {
+	v := m.sso_sub
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSSOSub returns the old "sso_sub" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldSSOSub(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSSOSub is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSSOSub requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSSOSub: %w", err)
+	}
+	return oldValue.SSOSub, nil
+}
+
+// ClearSSOSub clears the value of the "sso_sub" field.
+func (m *UserMutation) ClearSSOSub() {
+	m.sso_sub = nil
+	m.clearedFields[user.FieldSSOSub] = struct{}{}
+}
+
+// SSOSubCleared returns if the "sso_sub" field was cleared in this mutation.
+func (m *UserMutation) SSOSubCleared() bool {
+	_, ok := m.clearedFields[user.FieldSSOSub]
+	return ok
+}
+
+// ResetSSOSub resets all changes to the "sso_sub" field.
+func (m *UserMutation) ResetSSOSub() {
+	m.sso_sub = nil
+	delete(m.clearedFields, user.FieldSSOSub)
+}
+
 // SetGroupUsers sets the "group_users" field.
 func (m *UserMutation) SetGroupUsers(i int) {
 	m.group = &i
@@ -16222,7 +16272,7 @@ func (m *UserMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserMutation) Fields() []string {
-	fields := make([]string, 0, 12)
+	fields := make([]string, 0, 13)
 	if m.created_at != nil {
 		fields = append(fields, user.FieldCreatedAt)
 	}
@@ -16255,6 +16305,9 @@ func (m *UserMutation) Fields() []string {
 	}
 	if m.settings != nil {
 		fields = append(fields, user.FieldSettings)
+	}
+	if m.sso_sub != nil {
+		fields = append(fields, user.FieldSSOSub)
 	}
 	if m.group != nil {
 		fields = append(fields, user.FieldGroupUsers)
@@ -16289,6 +16342,8 @@ func (m *UserMutation) Field(name string) (ent.Value, bool) {
 		return m.Avatar()
 	case user.FieldSettings:
 		return m.Settings()
+	case user.FieldSSOSub:
+		return m.SSOSub()
 	case user.FieldGroupUsers:
 		return m.GroupUsers()
 	}
@@ -16322,6 +16377,8 @@ func (m *UserMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldAvatar(ctx)
 	case user.FieldSettings:
 		return m.OldSettings(ctx)
+	case user.FieldSSOSub:
+		return m.OldSSOSub(ctx)
 	case user.FieldGroupUsers:
 		return m.OldGroupUsers(ctx)
 	}
@@ -16410,6 +16467,13 @@ func (m *UserMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetSettings(v)
 		return nil
+	case user.FieldSSOSub:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSSOSub(v)
+		return nil
 	case user.FieldGroupUsers:
 		v, ok := value.(int)
 		if !ok {
@@ -16477,6 +16541,9 @@ func (m *UserMutation) ClearedFields() []string {
 	if m.FieldCleared(user.FieldSettings) {
 		fields = append(fields, user.FieldSettings)
 	}
+	if m.FieldCleared(user.FieldSSOSub) {
+		fields = append(fields, user.FieldSSOSub)
+	}
 	return fields
 }
 
@@ -16505,6 +16572,9 @@ func (m *UserMutation) ClearField(name string) error {
 		return nil
 	case user.FieldSettings:
 		m.ClearSettings()
+		return nil
+	case user.FieldSSOSub:
+		m.ClearSSOSub()
 		return nil
 	}
 	return fmt.Errorf("unknown User nullable field %s", name)
@@ -16546,6 +16616,9 @@ func (m *UserMutation) ResetField(name string) error {
 		return nil
 	case user.FieldSettings:
 		m.ResetSettings()
+		return nil
+	case user.FieldSSOSub:
+		m.ResetSSOSub()
 		return nil
 	case user.FieldGroupUsers:
 		m.ResetGroupUsers()

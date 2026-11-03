@@ -100,6 +100,11 @@ func Avatar(v string) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldAvatar, v))
 }
 
+// SSOSub applies equality check predicate on the "sso_sub" field. It's identical to SSOSubEQ.
+func SSOSub(v string) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldSSOSub, v))
+}
+
 // GroupUsers applies equality check predicate on the "group_users" field. It's identical to GroupUsersEQ.
 func GroupUsers(v int) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldGroupUsers, v))
@@ -658,6 +663,81 @@ func SettingsIsNil() predicate.User {
 // SettingsNotNil applies the NotNil predicate on the "settings" field.
 func SettingsNotNil() predicate.User {
 	return predicate.User(sql.FieldNotNull(FieldSettings))
+}
+
+// SSOSubEQ applies the EQ predicate on the "sso_sub" field.
+func SSOSubEQ(v string) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldSSOSub, v))
+}
+
+// SSOSubNEQ applies the NEQ predicate on the "sso_sub" field.
+func SSOSubNEQ(v string) predicate.User {
+	return predicate.User(sql.FieldNEQ(FieldSSOSub, v))
+}
+
+// SSOSubIn applies the In predicate on the "sso_sub" field.
+func SSOSubIn(vs ...string) predicate.User {
+	return predicate.User(sql.FieldIn(FieldSSOSub, vs...))
+}
+
+// SSOSubNotIn applies the NotIn predicate on the "sso_sub" field.
+func SSOSubNotIn(vs ...string) predicate.User {
+	return predicate.User(sql.FieldNotIn(FieldSSOSub, vs...))
+}
+
+// SSOSubGT applies the GT predicate on the "sso_sub" field.
+func SSOSubGT(v string) predicate.User {
+	return predicate.User(sql.FieldGT(FieldSSOSub, v))
+}
+
+// SSOSubGTE applies the GTE predicate on the "sso_sub" field.
+func SSOSubGTE(v string) predicate.User {
+	return predicate.User(sql.FieldGTE(FieldSSOSub, v))
+}
+
+// SSOSubLT applies the LT predicate on the "sso_sub" field.
+func SSOSubLT(v string) predicate.User {
+	return predicate.User(sql.FieldLT(FieldSSOSub, v))
+}
+
+// SSOSubLTE applies the LTE predicate on the "sso_sub" field.
+func SSOSubLTE(v string) predicate.User {
+	return predicate.User(sql.FieldLTE(FieldSSOSub, v))
+}
+
+// SSOSubContains applies the Contains predicate on the "sso_sub" field.
+func SSOSubContains(v string) predicate.User {
+	return predicate.User(sql.FieldContains(FieldSSOSub, v))
+}
+
+// SSOSubHasPrefix applies the HasPrefix predicate on the "sso_sub" field.
+func SSOSubHasPrefix(v string) predicate.User {
+	return predicate.User(sql.FieldHasPrefix(FieldSSOSub, v))
+}
+
+// SSOSubHasSuffix applies the HasSuffix predicate on the "sso_sub" field.
+func SSOSubHasSuffix(v string) predicate.User {
+	return predicate.User(sql.FieldHasSuffix(FieldSSOSub, v))
+}
+
+// SSOSubIsNil applies the IsNil predicate on the "sso_sub" field.
+func SSOSubIsNil() predicate.User {
+	return predicate.User(sql.FieldIsNull(FieldSSOSub))
+}
+
+// SSOSubNotNil applies the NotNil predicate on the "sso_sub" field.
+func SSOSubNotNil() predicate.User {
+	return predicate.User(sql.FieldNotNull(FieldSSOSub))
+}
+
+// SSOSubEqualFold applies the EqualFold predicate on the "sso_sub" field.
+func SSOSubEqualFold(v string) predicate.User {
+	return predicate.User(sql.FieldEqualFold(FieldSSOSub, v))
+}
+
+// SSOSubContainsFold applies the ContainsFold predicate on the "sso_sub" field.
+func SSOSubContainsFold(v string) predicate.User {
+	return predicate.User(sql.FieldContainsFold(FieldSSOSub, v))
 }
 
 // GroupUsersEQ applies the EQ predicate on the "group_users" field.

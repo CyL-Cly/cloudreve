@@ -39,6 +39,8 @@ const (
 	FieldAvatar = "avatar"
 	// FieldSettings holds the string denoting the settings field in the database.
 	FieldSettings = "settings"
+	// FieldSSOSub holds the string denoting the sso_sub field in the database.
+	FieldSSOSub = "sso_sub"
 	// FieldGroupUsers holds the string denoting the group_users field in the database.
 	FieldGroupUsers = "group_users"
 	// EdgeGroup holds the string denoting the group edge name in mutations.
@@ -140,6 +142,7 @@ var Columns = []string{
 	FieldTwoFactorSecret,
 	FieldAvatar,
 	FieldSettings,
+	FieldSSOSub,
 	FieldGroupUsers,
 }
 
@@ -175,6 +178,8 @@ var (
 	DefaultStorage int64
 	// DefaultSettings holds the default value on creation for the "settings" field.
 	DefaultSettings *types.UserSetting
+	// SSOSubValidator is a validator for the "sso_sub" field. It is called by the builders before save.
+	SSOSubValidator func(string) error
 )
 
 // Status defines the type for the "status" enum field.
@@ -261,6 +266,11 @@ func ByTwoFactorSecret(opts ...sql.OrderTermOption) OrderOption {
 // ByAvatar orders the results by the avatar field.
 func ByAvatar(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAvatar, opts...).ToFunc()
+}
+
+// BySSOSub orders the results by the sso_sub field.
+func BySSOSub(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSSOSub, opts...).ToFunc()
 }
 
 // ByGroupUsers orders the results by the group_users field.

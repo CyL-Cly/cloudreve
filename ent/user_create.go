@@ -162,6 +162,20 @@ func (uc *UserCreate) SetSettings(ts *types.UserSetting) *UserCreate {
 	return uc
 }
 
+// SetSSOSub sets the "sso_sub" field.
+func (uc *UserCreate) SetSSOSub(s string) *UserCreate {
+	uc.mutation.SetSSOSub(s)
+	return uc
+}
+
+// SetNillableSSOSub sets the "sso_sub" field if the given value is not nil.
+func (uc *UserCreate) SetNillableSSOSub(s *string) *UserCreate {
+	if s != nil {
+		uc.SetSSOSub(*s)
+	}
+	return uc
+}
+
 // SetGroupUsers sets the "group_users" field.
 func (uc *UserCreate) SetGroupUsers(i int) *UserCreate {
 	uc.mutation.SetGroupUsers(i)
@@ -400,6 +414,11 @@ func (uc *UserCreate) check() error {
 	if _, ok := uc.mutation.Storage(); !ok {
 		return &ValidationError{Name: "storage", err: errors.New(`ent: missing required field "User.storage"`)}
 	}
+	if v, ok := uc.mutation.SSOSub(); ok {
+		if err := user.SSOSubValidator(v); err != nil {
+			return &ValidationError{Name: "sso_sub", err: fmt.Errorf(`ent: validator failed for field "User.sso_sub": %w`, err)}
+		}
+	}
 	if _, ok := uc.mutation.GroupUsers(); !ok {
 		return &ValidationError{Name: "group_users", err: errors.New(`ent: missing required field "User.group_users"`)}
 	}
@@ -483,6 +502,10 @@ func (uc *UserCreate) createSpec() (*User, *sqlgraph.CreateSpec) {
 	if value, ok := uc.mutation.Settings(); ok {
 		_spec.SetField(user.FieldSettings, field.TypeJSON, value)
 		_node.Settings = value
+	}
+	if value, ok := uc.mutation.SSOSub(); ok {
+		_spec.SetField(user.FieldSSOSub, field.TypeString, value)
+		_node.SSOSub = value
 	}
 	if nodes := uc.mutation.GroupIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -837,6 +860,24 @@ func (u *UserUpsert) ClearSettings() *UserUpsert {
 	return u
 }
 
+// SetSSOSub sets the "sso_sub" field.
+func (u *UserUpsert) SetSSOSub(v string) *UserUpsert {
+	u.Set(user.FieldSSOSub, v)
+	return u
+}
+
+// UpdateSSOSub sets the "sso_sub" field to the value that was provided on create.
+func (u *UserUpsert) UpdateSSOSub() *UserUpsert {
+	u.SetExcluded(user.FieldSSOSub)
+	return u
+}
+
+// ClearSSOSub clears the value of the "sso_sub" field.
+func (u *UserUpsert) ClearSSOSub() *UserUpsert {
+	u.SetNull(user.FieldSSOSub)
+	return u
+}
+
 // SetGroupUsers sets the "group_users" field.
 func (u *UserUpsert) SetGroupUsers(v int) *UserUpsert {
 	u.Set(user.FieldGroupUsers, v)
@@ -1073,6 +1114,27 @@ func (u *UserUpsertOne) UpdateSettings() *UserUpsertOne {
 func (u *UserUpsertOne) ClearSettings() *UserUpsertOne {
 	return u.Update(func(s *UserUpsert) {
 		s.ClearSettings()
+	})
+}
+
+// SetSSOSub sets the "sso_sub" field.
+func (u *UserUpsertOne) SetSSOSub(v string) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetSSOSub(v)
+	})
+}
+
+// UpdateSSOSub sets the "sso_sub" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateSSOSub() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateSSOSub()
+	})
+}
+
+// ClearSSOSub clears the value of the "sso_sub" field.
+func (u *UserUpsertOne) ClearSSOSub() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearSSOSub()
 	})
 }
 
@@ -1485,6 +1547,27 @@ func (u *UserUpsertBulk) UpdateSettings() *UserUpsertBulk {
 func (u *UserUpsertBulk) ClearSettings() *UserUpsertBulk {
 	return u.Update(func(s *UserUpsert) {
 		s.ClearSettings()
+	})
+}
+
+// SetSSOSub sets the "sso_sub" field.
+func (u *UserUpsertBulk) SetSSOSub(v string) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetSSOSub(v)
+	})
+}
+
+// UpdateSSOSub sets the "sso_sub" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateSSOSub() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateSSOSub()
+	})
+}
+
+// ClearSSOSub clears the value of the "sso_sub" field.
+func (u *UserUpsertBulk) ClearSSOSub() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearSSOSub()
 	})
 }
 

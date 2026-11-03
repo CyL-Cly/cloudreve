@@ -35,6 +35,10 @@ func (User) Fields() []ent.Field {
 		field.JSON("settings", &types.UserSetting{}).
 			Default(&types.UserSetting{}).
 			Optional(),
+		// sso_sub 为外部 IdP（SSO）中的用户唯一标识，用于把 SSO 身份映射到本地账号。
+		field.String("sso_sub").
+			MaxLen(255).
+			Optional(),
 		field.Int("group_users"),
 	}
 }

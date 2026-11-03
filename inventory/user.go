@@ -42,6 +42,8 @@ var (
 	ErrorUnknownPasswordType = errors.New("unknown password type")
 	ErrorIncorrectPassword   = errors.New("incorrect password")
 	ErrInsufficientPoints    = errors.New("insufficient points")
+	// ErrEmptySsoSub is returned when an empty external SSO subject is looked up.
+	ErrEmptySsoSub = errors.New("empty sso subject")
 	// ErrInsufficientCapacity is returned by ReserveStorage when the atomic
 	// UPDATE would push the user's storage past their quota. The FS layer
 	// translates this into fs.ErrInsufficientCapacity for API consumers.
@@ -55,6 +57,10 @@ type (
 		Create(ctx context.Context, args *NewUserArgs) (*ent.User, error)
 		// GetByEmail get the user with given email, user status is ignored.
 		GetByEmail(ctx context.Context, email string) (*ent.User, error)
+		// GetBySsoSub get the user bound to the given external SSO subject, user status is ignored.
+		GetBySsoSub(ctx context.Context, sub string) (*ent.User, error)
+		// SetSsoSub binds the given external SSO subject to the user.
+		SetSsoSub(ctx context.Context, u *ent.User, sub string) (*ent.User, error)
 		// GetByID get user by its ID, user status is ignored.
 		GetByID(ctx context.Context, id int) (*ent.User, error)
 		// GetActiveByID get user by its ID, only active user will be returned.
@@ -140,6 +146,7 @@ type (
 		GroupID       int
 		Avatar        string // Optional
 		Language      string // Optional
+		SsoSub        string // Optional, external SSO subject
 	}
 	CreateStoragePackArgs struct {
 		UserID   int
@@ -399,6 +406,10 @@ func (c *userClient) Create(ctx context.Context, args *NewUserArgs) (*ent.User, 
 	}
 	query.SetSettings(userSetting)
 
+	if args.SsoSub != "" {
+		query.SetSSOSub(args.SsoSub)
+	}
+
 	// Create user
 	newUser, err := query.
 		Save(ctx)
@@ -417,6 +428,19 @@ func (c *userClient) Create(ctx context.Context, args *NewUserArgs) (*ent.User, 
 
 func (c *userClient) GetByEmail(ctx context.Context, email string) (*ent.User, error) {
 	return withUserEagerLoading(ctx, c.client.User.Query().Where(user.EmailEqualFold(email))).First(ctx)
+}
+
+// GetBySsoSub get the user bound to the given external SSO subject, user status is ignored.
+func (c *userClient) GetBySsoSub(ctx context.Context, sub string) (*ent.User, error) {
+	if sub == "" {
+		return nil, ErrEmptySsoSub
+	}
+	return withUserEagerLoading(ctx, c.client.User.Query().Where(user.SSOSubEQ(sub))).First(ctx)
+}
+
+// SetSsoSub binds the given external SSO subject to the user.
+func (c *userClient) SetSsoSub(ctx context.Context, u *ent.User, sub string) (*ent.User, error) {
+	return c.client.User.UpdateOne(u).SetSSOSub(sub).Save(ctx)
 }
 
 func (c *userClient) GetByID(ctx context.Context, id int) (*ent.User, error) {

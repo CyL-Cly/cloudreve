@@ -9,6 +9,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/inventory/types"
 	"github.com/cloudreve/Cloudreve/v4/pkg/setting"
 	"github.com/cloudreve/Cloudreve/v4/pkg/thumb"
+	ssosvc "github.com/cloudreve/Cloudreve/v4/service/sso"
 	"github.com/cloudreve/Cloudreve/v4/service/user"
 	"github.com/gin-gonic/gin"
 	"github.com/mojocn/base64Captcha"
@@ -41,6 +42,9 @@ type SiteConfig struct {
 	RegisterEnabled  bool                `json:"register_enabled,omitempty"`
 	TosUrl           string              `json:"tos_url,omitempty"`
 	PrivacyPolicyUrl string              `json:"privacy_policy_url,omitempty"`
+	Sso              bool                `json:"sso,omitempty"`
+	SsoLoginURL      string              `json:"sso_login_url,omitempty"`
+	SsoButtonText    string              `json:"sso_button_text,omitempty"`
 
 	// Explorer section
 	Icons                string                     `json:"icons,omitempty"`
@@ -89,7 +93,8 @@ func (s *GetSettingService) GetSiteConfig(c *gin.Context) (*SiteConfig, error) {
 	switch s.Section {
 	case "login":
 		legalDocs := settings.LegalDocuments(c)
-		return &SiteConfig{
+		ssoEnabled := ssosvc.Enabled(c)
+		res := &SiteConfig{
 			LoginCaptcha:     settings.LoginCaptchaEnabled(c),
 			RegCaptcha:       settings.RegCaptchaEnabled(c),
 			ForgetCaptcha:    settings.ForgotPasswordCaptchaEnabled(c),
@@ -97,7 +102,14 @@ func (s *GetSettingService) GetSiteConfig(c *gin.Context) (*SiteConfig, error) {
 			RegisterEnabled:  settings.RegisterEnabled(c),
 			PrivacyPolicyUrl: legalDocs.PrivacyPolicy,
 			TosUrl:           legalDocs.TermsOfService,
-		}, nil
+			Sso:              ssoEnabled,
+		}
+		if ssoEnabled {
+			res.SsoLoginURL = ssosvc.LoginURL(c)
+			res.SsoButtonText = ssosvc.ButtonText(c)
+		}
+
+		return res, nil
 	case "explorer":
 		explorerSettings := settings.ExplorerFrontendSettings(c)
 		mapSettings := settings.MapSetting(c)

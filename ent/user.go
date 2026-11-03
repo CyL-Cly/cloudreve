@@ -42,6 +42,8 @@ type User struct {
 	Avatar string `json:"avatar,omitempty"`
 	// Settings holds the value of the "settings" field.
 	Settings *types.UserSetting `json:"settings,omitempty"`
+	// SSOSub holds the value of the "sso_sub" field.
+	SSOSub string `json:"sso_sub,omitempty"`
 	// GroupUsers holds the value of the "group_users" field.
 	GroupUsers int `json:"group_users,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
@@ -169,7 +171,7 @@ func (*User) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case user.FieldID, user.FieldStorage, user.FieldGroupUsers:
 			values[i] = new(sql.NullInt64)
-		case user.FieldEmail, user.FieldNick, user.FieldPassword, user.FieldStatus, user.FieldTwoFactorSecret, user.FieldAvatar:
+		case user.FieldEmail, user.FieldNick, user.FieldPassword, user.FieldStatus, user.FieldTwoFactorSecret, user.FieldAvatar, user.FieldSSOSub:
 			values[i] = new(sql.NullString)
 		case user.FieldCreatedAt, user.FieldUpdatedAt, user.FieldDeletedAt:
 			values[i] = new(sql.NullTime)
@@ -262,6 +264,12 @@ func (u *User) assignValues(columns []string, values []any) error {
 				if err := json.Unmarshal(*value, &u.Settings); err != nil {
 					return fmt.Errorf("unmarshal field settings: %w", err)
 				}
+			}
+		case user.FieldSSOSub:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field sso_sub", values[i])
+			} else if value.Valid {
+				u.SSOSub = value.String
 			}
 		case user.FieldGroupUsers:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -382,6 +390,9 @@ func (u *User) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("settings=")
 	builder.WriteString(fmt.Sprintf("%v", u.Settings))
+	builder.WriteString(", ")
+	builder.WriteString("sso_sub=")
+	builder.WriteString(u.SSOSub)
 	builder.WriteString(", ")
 	builder.WriteString("group_users=")
 	builder.WriteString(fmt.Sprintf("%v", u.GroupUsers))

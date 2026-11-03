@@ -62,6 +62,28 @@ type Unix struct {
 	Perm   uint32
 }
 
+// Sso 第三方单点登录配置（OAuth2 Authorization Code + PKCE）
+type Sso struct {
+	// Enabled 是否启用，未启用时相关路由与登录入口均不可见
+	Enabled bool
+	// Issuer IdP 根地址，如 https://u.dagongren.tech
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+	// RedirectURL 回调地址，留空时使用 {SiteURL}/api/v4/session/sso/callback
+	RedirectURL string
+	// ButtonText 登录页按钮文案，留空时使用 "SSO"
+	ButtonText string
+	// AutoRegister 首次登录时是否自动创建本地账号
+	AutoRegister bool `validate:"omitempty"`
+	// GroupID 自动创建账号时使用的用户组，0 表示使用站点默认用户组
+	GroupID int `validate:"gte=0"`
+	// EmailDomain 自动创建账号时使用的邮箱域名（IdP UserID 作为邮箱前缀）
+	EmailDomain string
+	// Scope 可选，附加到 authorize URL
+	Scope string
+}
+
 // Slave 作为slave存储端配置
 type Slave struct {
 	Secret          string `validate:"omitempty,gte=64"`
@@ -144,6 +166,15 @@ var SSLConfig = &SSL{
 
 var UnixConfig = &Unix{
 	Listen: "",
+}
+
+// SsoConfig 单点登录默认配置
+var SsoConfig = &Sso{
+	Enabled:      false,
+	AutoRegister: true,
+	GroupID:      0,
+	EmailDomain:  "sso.local",
+	ButtonText:   "SSO",
 }
 
 var OptionOverwrite = map[string]interface{}{}

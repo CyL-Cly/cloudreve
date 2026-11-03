@@ -23,6 +23,7 @@ type ConfigProvider interface {
 	Slave() *Slave
 	Redis() *Redis
 	Cors() *Cors
+	Sso() *Sso
 	OptionOverwrite() map[string]any
 }
 
@@ -62,6 +63,7 @@ func NewIniConfigProvider(configPath string, l logging.Logger) (ConfigProvider, 
 		slave:           *SlaveConfig,
 		redis:           *RedisConfig,
 		cors:            *CORSConfig,
+		sso:             *SsoConfig,
 		optionOverwrite: make(map[string]interface{}),
 	}
 
@@ -73,6 +75,7 @@ func NewIniConfigProvider(configPath string, l logging.Logger) (ConfigProvider, 
 		"Redis":      &provider.redis,
 		"CORS":       &provider.cors,
 		"Slave":      &provider.slave,
+		"Sso":        &provider.sso,
 	}
 	for sectionName, sectionStruct := range sections {
 		err = mapSection(cfg, sectionName, sectionStruct)
@@ -97,6 +100,7 @@ type iniConfigProvider struct {
 	slave           Slave
 	redis           Redis
 	cors            Cors
+	sso             Sso
 	optionOverwrite map[string]any
 }
 
@@ -128,6 +132,10 @@ func (i *iniConfigProvider) Cors() *Cors {
 	return &i.cors
 }
 
+func (i *iniConfigProvider) Sso() *Sso {
+	return &i.sso
+}
+
 func (i *iniConfigProvider) OptionOverwrite() map[string]any {
 	return i.optionOverwrite
 }
@@ -138,6 +146,14 @@ Mode = master
 Listen = :5212
 SessionSecret = {SessionSecret}
 HashIDSalt = {HashIDSalt}
+
+[Sso]
+Enabled = false
+Issuer = 
+ClientID = 
+ClientSecret = 
+AutoRegister = true
+ButtonText = SSO
 `
 
 // mapSection 将配置文件的 Section 映射到结构体上

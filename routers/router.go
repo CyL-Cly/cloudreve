@@ -22,6 +22,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/service/oauth"
 	"github.com/cloudreve/Cloudreve/v4/service/setting"
 	sharesvc "github.com/cloudreve/Cloudreve/v4/service/share"
+	ssosvc "github.com/cloudreve/Cloudreve/v4/service/sso"
 	usersvc "github.com/cloudreve/Cloudreve/v4/service/user"
 	"github.com/gin-contrib/cors"
 	"github.com/gin-contrib/gzip"
@@ -318,6 +319,35 @@ func initMasterRouter(dep dependency.Dep) *gin.Engine {
 				controllers.UserPrepareLogin,
 			)
 
+			// 第三方 SSO 登录（OAuth2 + PKCE）
+			ssoRouter := session.Group("sso")
+			{
+				// 跳转到 IdP 授权页
+				ssoRouter.GET("authorize",
+					middleware.IsFunctionEnabled(func(c *gin.Context) bool {
+						return ssosvc.Enabled(c)
+					}),
+					controllers.FromQuery[ssosvc.AuthorizeService](ssosvc.AuthorizeParamCtx{}),
+					controllers.SsoAuthorize,
+				)
+				// IdP 回调
+				ssoRouter.GET("callback",
+					middleware.IsFunctionEnabled(func(c *gin.Context) bool {
+						return ssosvc.Enabled(c)
+					}),
+					controllers.FromQuery[ssosvc.CallbackService](ssosvc.CallbackParamCtx{}),
+					controllers.SsoCallback,
+				)
+				// 一次性 ticket 换取 Cloudreve 令牌
+				ssoRouter.POST("token",
+					middleware.IsFunctionEnabled(func(c *gin.Context) bool {
+						return ssosvc.Enabled(c)
+					}),
+					controllers.FromJSON[ssosvc.ExchangeService](ssosvc.ExchangeParamCtx{}),
+					controllers.SsoExchange,
+				)
+			}
+
 			oauthRouter := session.Group("oauth")
 			{
 				oauthRouter.GET("app/:app_id",
@@ -505,6 +535,16 @@ func initMasterRouter(dep dependency.Dep) *gin.Engine {
 				onedrive.POST(
 					":sessionID/:key",
 					middleware.UseUploadSession(types.PolicyTypeOd),
+					controllers.ProcessCallback(http.StatusOK, false),
+				)
+			}
+			// 中国移动云盘(139) 客户端直传完成回调
+			// 前端复用 sendS3LikeCompleteUpload(policyType, sessionID, key)，该方法使用 GET
+			yun139 := callback.Group("yun139")
+			{
+				yun139.GET(
+					":sessionID/:key",
+					middleware.UseUploadSession(types.PolicyTypeYun139),
 					controllers.ProcessCallback(http.StatusOK, false),
 				)
 			}
@@ -1037,6 +1077,23 @@ func initMasterRouter(dep dependency.Dep) *gin.Engine {
 						oauth.GET("root/:id",
 							controllers.FromUri[adminsvc.SingleStoragePolicyService](adminsvc.GetStoragePolicyParamCtx{}),
 							controllers.AdminGetSharePointDriverRoot,
+						)
+					}
+
+					// 139 云盘短信验证码登录（添加策略时用）
+					yun139Group := policy.Group("yun139")
+					{
+						// 发送短信验证码
+						yun139Group.POST("sms",
+							middleware.RequiredScopes(types.ScopeAdminWrite),
+							controllers.FromJSON[adminsvc.Yun139SendCodeService](adminsvc.Yun139SendCodeParamCtx{}),
+							controllers.AdminYun139SendCode,
+						)
+						// 验证码换令牌
+						yun139Group.POST("login",
+							middleware.RequiredScopes(types.ScopeAdminWrite),
+							controllers.FromJSON[adminsvc.Yun139LoginService](adminsvc.Yun139LoginParamCtx{}),
+							controllers.AdminYun139Login,
 						)
 					}
 
