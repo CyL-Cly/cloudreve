@@ -145,14 +145,14 @@ func (s commonDialect) CurrentDatabase() (name string) {
 	return
 }
 
-func (commonDialect) LimitAndOffsetSQL(limit, offset interface{}) (sql string) {
+func (commonDialect) LimitAndOffsetSQL(limit, offset interface{}) (sql string, err error) {
 	if limit != nil {
-		if parsedLimit, err := strconv.ParseInt(fmt.Sprint(limit), 0, 0); err == nil && parsedLimit >= 0 {
+		if parsedLimit, e := strconv.ParseInt(fmt.Sprint(limit), 0, 0); e == nil && parsedLimit >= 0 {
 			sql += fmt.Sprintf(" LIMIT %d", parsedLimit)
 		}
 	}
 	if offset != nil {
-		if parsedOffset, err := strconv.ParseInt(fmt.Sprint(offset), 0, 0); err == nil && parsedOffset >= 0 {
+		if parsedOffset, e := strconv.ParseInt(fmt.Sprint(offset), 0, 0); e == nil && parsedOffset >= 0 {
 			sql += fmt.Sprintf(" OFFSET %d", parsedOffset)
 		}
 	}
@@ -181,6 +181,11 @@ func (DefaultForeignKeyNamer) BuildKeyName(kind, tableName string, fields ...str
 // NormalizeIndexAndColumn returns argument's index name and column name without doing anything
 func (commonDialect) NormalizeIndexAndColumn(indexName, columnName string) (string, string) {
 	return indexName, columnName
+}
+
+// LastInsertIDOutputInterstitial is not used by SQLite.
+func (commonDialect) LastInsertIDOutputInterstitial(tableName, columnName string, columns []string) string {
+	return ""
 }
 
 // IsByteArrayOrSlice returns true of the reflected value is an array or slice

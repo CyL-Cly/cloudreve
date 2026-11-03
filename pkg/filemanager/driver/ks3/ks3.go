@@ -560,18 +560,19 @@ func (handler *Driver) Meta(ctx context.Context, path string) (*MetaData, error)
 
 // CORS 设置CORS规则
 func (handler *Driver) CORS() error {
+	maxAge := int64(3600)
 	rule := s3.CORSRule{
-		AllowedMethod: []string{
+		AllowedMethods: []string{
 			"GET",
 			"POST",
 			"PUT",
 			"DELETE",
 			"HEAD",
 		},
-		AllowedOrigin: []string{"*"},
-		AllowedHeader: []string{"*"},
-		ExposeHeader:  []string{"ETag"},
-		MaxAgeSeconds: 3600,
+		AllowedOrigins: []string{"*"},
+		AllowedHeaders: []string{"*"},
+		ExposeHeaders:  []string{"ETag"},
+		MaxAgeSeconds:  &maxAge,
 	}
 
 	_, err := handler.svc.PutBucketCORS(&s3.PutBucketCORSInput{

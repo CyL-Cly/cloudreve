@@ -7,6 +7,7 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/application/dependency"
 	"github.com/cloudreve/Cloudreve/v4/inventory"
 	"github.com/cloudreve/Cloudreve/v4/inventory/types"
+	"github.com/cloudreve/Cloudreve/v4/pkg/logging"
 	"github.com/cloudreve/Cloudreve/v4/pkg/setting"
 	"github.com/cloudreve/Cloudreve/v4/pkg/thumb"
 	ssosvc "github.com/cloudreve/Cloudreve/v4/service/sso"
@@ -239,24 +240,46 @@ type (
 func GetCaptchaImage(c *gin.Context) *CaptchaResponse {
 	dep := dependency.FromContext(c)
 	captchaSettings := dep.SettingProvider().Captcha(c)
-	var configD = base64Captcha.ConfigCharacter{
-		Height:             captchaSettings.Height,
-		Width:              captchaSettings.Width,
-		Mode:               int(captchaSettings.Mode),
-		ComplexOfNoiseText: captchaSettings.ComplexOfNoiseText,
-		ComplexOfNoiseDot:  captchaSettings.ComplexOfNoiseDot,
-		IsShowHollowLine:   captchaSettings.IsShowHollowLine,
-		IsShowNoiseDot:     captchaSettings.IsShowNoiseDot,
-		IsShowNoiseText:    captchaSettings.IsShowNoiseText,
-		IsShowSlimeLine:    captchaSettings.IsShowSlimeLine,
-		IsShowSineLine:     captchaSettings.IsShowSineLine,
-		CaptchaLen:         captchaSettings.Length,
+
+	showLineOptions := 0
+	if captchaSettings.IsShowHollowLine {
+		showLineOptions |= base64Captcha.OptionShowHollowLine
+	}
+	if captchaSettings.IsShowSlimeLine {
+		showLineOptions |= base64Captcha.OptionShowSlimeLine
+	}
+	if captchaSettings.IsShowSineLine {
+		showLineOptions |= base64Captcha.OptionShowSineLine
+	}
+
+	noiseCount := captchaSettings.ComplexOfNoiseDot
+	if captchaSettings.IsShowNoiseDot && noiseCount <= 0 {
+		noiseCount = 1
+	}
+	textNoiseCount := captchaSettings.ComplexOfNoiseText
+	if captchaSettings.IsShowNoiseText && textNoiseCount > noiseCount {
+		noiseCount = textNoiseCount
+	}
+
+	var driver base64Captcha.Driver
+	switch captchaSettings.Mode {
+	case setting.CaptchaModeNumber:
+		driver = base64Captcha.NewDriverDigit(captchaSettings.Height, captchaSettings.Width, captchaSettings.Length, 0.7, noiseCount)
+	case setting.CaptchaModeAlphabet:
+		driver = base64Captcha.NewDriverString(captchaSettings.Height, captchaSettings.Width, noiseCount, showLineOptions,
+			captchaSettings.Length, base64Captcha.TxtAlphabet, nil, nil, nil)
+	case setting.CaptchaModeArithmetic:
+		driver = base64Captcha.NewDriverMath(captchaSettings.Height, captchaSettings.Width, noiseCount, showLineOptions, nil, nil, nil)
+	default:
+		driver = base64Captcha.NewDriverString(captchaSettings.Height, captchaSettings.Width, noiseCount, showLineOptions,
+			captchaSettings.Length, base64Captcha.TxtNumbers+base64Captcha.TxtAlphabet, nil, nil, nil)
 	}
 
 	// 生成验证码
-	idKeyD, capD := base64Captcha.GenerateCaptcha("", configD)
-
-	base64stringD := base64Captcha.CaptchaWriteToBase64Encoding(capD)
+	idKeyD, base64stringD, _, err := base64Captcha.NewCaptcha(driver, base64Captcha.DefaultMemStore).Generate()
+	if err != nil {
+		logging.FromContext(c).Warning("Failed to generate captcha: %s", err)
+	}
 
 	return &CaptchaResponse{
 		Image:  base64stringD,

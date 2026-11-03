@@ -72,7 +72,7 @@ func CaptchaRequired(enabled func(c *gin.Context) bool) gin.HandlerFunc {
 			c.Request.Body = io.NopCloser(bytes.NewReader(bodyData))
 			switch settings.CaptchaType(c) {
 			case setting.CaptchaNormal, setting.CaptchaTcaptcha:
-				if service.Ticket == "" || !base64Captcha.VerifyCaptcha(service.Ticket, service.Captcha) {
+				if service.Ticket == "" || !base64Captcha.DefaultMemStore.Verify(service.Ticket, service.Captcha, true) {
 					c.JSON(200, serializer.ErrWithDetails(c, serializer.CodeCaptchaError, captchaNotMatch, err))
 					c.Abort()
 					return
