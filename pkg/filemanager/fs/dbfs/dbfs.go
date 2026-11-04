@@ -426,6 +426,17 @@ func (f *DBFS) Get(ctx context.Context, path *fs.URI, opts ...fs.Option) (fs.Fil
 			if err == nil {
 				extendedInfo.StoragePolicy = policy
 			}
+		} else if target.Type() == types.FileTypeFolder {
+			// Folders that carry no policy of their own (files.storage_policy_files
+			// is NULL) inherit the group policy of their owner. Report that policy
+			// here as well: clients use extended_info.storage_policy to decide how
+			// to upload into this folder, and the upload path resolves the policy
+			// via getPreferredPolicy(ancestor) -- the same group policy. Leaving it
+			// empty made direct-upload policies such as 139 reject the session
+			// because the client saw "no policy" and skipped its required hashing.
+			if policy, err := f.getPreferredPolicy(ctx, target); err == nil {
+				extendedInfo.StoragePolicy = policy
+			}
 		}
 
 		target.FileExtendedInfo = extendedInfo
