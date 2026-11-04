@@ -3,6 +3,7 @@ package sso
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,8 +17,12 @@ import (
 	"github.com/cloudreve/Cloudreve/v4/pkg/serializer"
 	usersvc "github.com/cloudreve/Cloudreve/v4/service/user"
 	"github.com/gin-gonic/gin"
+	"github.com/gofrs/uuid"
 	ssokit "sfhk/sso"
 )
+
+// twoFaSessionTTL matches the builtin password login 2FA session lifetime.
+const twoFaSessionTTL = 600
 
 type (
 	// AuthorizeParamCtx defines the parameter context of AuthorizeService.
@@ -158,39 +163,52 @@ func (s *CallbackService) Callback(c *gin.Context) (*CallbackResult, error) {
 }
 
 // Exchange consumes the ticket and returns a regular Cloudreve login response.
-func (s *ExchangeService) Exchange(c *gin.Context) (*usersvc.BuiltinLoginResponse, error) {
+// If the account has local two-factor authentication enabled, a 2FA session ID
+// is returned instead and the caller must complete the regular OTP flow.
+func (s *ExchangeService) Exchange(c *gin.Context) (string, *usersvc.BuiltinLoginResponse, error) {
 	if _, err := config(c); err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
 	dep := dependency.FromContext(c)
 	key := TicketPrefix + s.Ticket
 	raw, ok := dep.KV().Get(key)
 	if !ok {
-		return nil, serializer.NewError(serializer.CodeCredentialInvalid, "SSO ticket is invalid or expired", nil)
+		return "", nil, serializer.NewError(serializer.CodeCredentialInvalid, "SSO ticket is invalid or expired", nil)
 	}
 	_ = dep.KV().Delete(TicketPrefix, s.Ticket)
 
 	uid, ok := raw.(int)
 	if !ok {
-		return nil, serializer.NewError(serializer.CodeCredentialInvalid, "SSO ticket is invalid", nil)
+		return "", nil, serializer.NewError(serializer.CodeCredentialInvalid, "SSO ticket is invalid", nil)
 	}
 
 	ctx := context.WithValue(c, inventory.LoadUserGroup{}, true)
 	u, err := dep.UserClient().GetByID(ctx, uid)
 	if err != nil {
-		return nil, serializer.NewError(serializer.CodeUserNotFound, "User not found", err)
+		return "", nil, serializer.NewError(serializer.CodeUserNotFound, "User not found", err)
 	}
 	if u, err = checkStatus(u); err != nil {
-		return nil, err
+		return "", nil, err
+	}
+
+	// Never bypass local 2FA: hand over to the regular OTP flow, same as the
+	// builtin password login (see service/user/login.go).
+	if u.TwoFactorSecret != "" {
+		twoFaSessionID := uuid.Must(uuid.NewV4())
+		if err := dep.KV().Set(fmt.Sprintf("user_2fa_%s", twoFaSessionID), u.ID, twoFaSessionTTL); err != nil {
+			return "", nil, serializer.NewError(serializer.CodeInternalSetting, "Failed to create 2FA session", err)
+		}
+
+		return twoFaSessionID.String(), nil, nil
 	}
 
 	token, err := dep.TokenAuth().Issue(c, &auth.IssueTokenArgs{User: u})
 	if err != nil {
-		return nil, serializer.NewError(serializer.CodeCredentialInvalid, "Failed to issue token pair", err)
+		return "", nil, serializer.NewError(serializer.CodeCredentialInvalid, "Failed to issue token pair", err)
 	}
 
-	return &usersvc.BuiltinLoginResponse{
+	return "", &usersvc.BuiltinLoginResponse{
 		User:  usersvc.BuildUser(u, dep.HashIDEncoder()),
 		Token: *token,
 	}, nil
@@ -231,20 +249,17 @@ func ensureUser(c *gin.Context, cfg *conf.Sso, identity *ssokit.Identity) (*ent.
 	switch {
 	case createErr == nil:
 		return checkStatus(created)
-	case created != nil && errors.Is(createErr, inventory.ErrUserEmailExisted),
-		created != nil && errors.Is(createErr, inventory.ErrInactiveUserExisted):
-		// The derived email is taken: bind it to this SSO identity only when the
-		// account has no SSO binding yet, so two IdP users can never share one account.
-		if created.SSOSub != "" && created.SSOSub != identity.UserID {
-			return nil, serializer.NewError(serializer.CodeEmailExisted,
-				"Email derived from the SSO identity is bound to another account", createErr)
-		}
-
-		bound, bindErr := userClient.SetSsoSub(ctx, created, identity.UserID)
-		if bindErr != nil {
-			return nil, serializer.NewError(serializer.CodeInternalSetting, "Failed to bind SSO identity", bindErr)
-		}
-		return checkStatus(bound)
+	case errors.Is(createErr, inventory.ErrUserEmailExisted),
+		errors.Is(createErr, inventory.ErrInactiveUserExisted):
+		// SECURITY: never bind an SSO identity to a pre-existing local account
+		// just because the derived email collides. The email derivation from
+		// the IdP subject is lossy (characters are replaced, values are
+		// truncated), and lookups are case-insensitive, so an attacker who
+		// controls an IdP account could otherwise take over any local account
+		// (including admins) whose email matches the derived one. Binding a
+		// legacy account must be an explicit, out-of-band admin action.
+		return nil, serializer.NewError(serializer.CodeEmailExisted,
+			"Email derived from the SSO identity is already registered locally; contact the administrator to bind the accounts", createErr)
 	default:
 		return nil, serializer.NewError(serializer.CodeInternalSetting, "Failed to create local account", createErr)
 	}

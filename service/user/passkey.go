@@ -98,7 +98,13 @@ func (s *FinishPasskeyLoginService) FinishPasskeyLogin(c *gin.Context) (*ent.Use
 		return nil, serializer.NewError(serializer.CodeNotFound, "Session not found", nil)
 	}
 
-	_ = kv.Delete(authnSessionKey, s.Response)
+	// Consume the challenge immediately: the stored key is derived from the
+	// session ID, not from the response payload. Deleting the wrong key left
+	// the challenge valid for its whole TTL and allowed replaying a captured
+	// assertion.
+	if err := kv.Delete(authnSessionKey, s.SessionID); err != nil {
+		return nil, serializer.NewError(serializer.CodeInternalSetting, "Failed to consume authentication session", err)
+	}
 
 	webAuthn, err := dep.WebAuthn(c)
 	if err != nil {
@@ -146,6 +152,21 @@ func (s *FinishPasskeyLoginService) FinishPasskeyLogin(c *gin.Context) (*ent.Use
 
 	if !found {
 		return nil, serializer.NewError(serializer.CodeInternalSetting, "Passkey login passed but credential used is unknown", nil)
+	}
+
+	// Reject a decreasing signature counter: the authenticator is required to
+	// increase it on every assertion, so a regression means the assertion was
+	// replayed or the authenticator was cloned. Zero counters are allowed
+	// because some authenticators do not implement one.
+	if stored := usedCredential.Credential; stored != nil && credential.SignCount != 0 && stored.SignCount != 0 &&
+		credential.SignCount <= stored.SignCount {
+		return nil, serializer.NewError(serializer.CodeWebAuthnCredentialError,
+			"Authenticator signature counter did not increase, the credential may be cloned or replayed", nil)
+	}
+
+	// Persist the rotated credential so the counter check above stays meaningful.
+	if err := userClient.UpdatePasskeyCredential(c, loginedUser.ID, usedCredential.CredentialID, credential); err != nil {
+		return nil, serializer.NewError(serializer.CodeDBError, "Failed to update passkey", err)
 	}
 
 	// Update used at

@@ -45,12 +45,20 @@ func SsoCallback(c *gin.Context) {
 	c.Abort()
 }
 
-// SsoExchange trades the one-time ticket for a Cloudreve token pair.
+// SsoExchange trades the one-time ticket for a Cloudreve token pair. When the
+// account has local 2FA enabled, a 2FA session is returned instead (code 203),
+// mirroring the builtin password login flow.
 func SsoExchange(c *gin.Context) {
 	service := ParametersFromContext[*ssosvc.ExchangeService](c, ssosvc.ExchangeParamCtx{})
-	res, err := service.Exchange(c)
+	twoFaSession, res, err := service.Exchange(c)
 	if err != nil {
 		c.JSON(200, serializer.Err(c, err))
+		c.Abort()
+		return
+	}
+
+	if twoFaSession != "" {
+		c.JSON(200, serializer.Response{Code: serializer.CodeNotFullySuccess, Data: twoFaSession})
 		c.Abort()
 		return
 	}

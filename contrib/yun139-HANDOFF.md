@@ -496,3 +496,34 @@ asar 解析要点（本次实测）：
 ## 12. 注意
 
 仓库 remote 指向 **上游公共仓库** `github.com/cloudreve/cloudreve.git`，**不要 push**。改动均未提交，如需提交请先确认目标仓库/分支。
+
+---
+
+## 13. 桌面同步客户端（cloudreve/desktop）
+
+网页直传靠前端算摘要，而桌面同步客户端走的是**同一个** `PUT /file/upload` 建会话接口；不提交 `content_hash` 时 `Token()` 会直接返回 `CodeInternalSetting`（「139 云盘直传需要客户端提交全文件 SHA-256」），即**任何 139 策略都无法被桌面端上传**。因此另需给桌面端补上同样的摘要计算。
+
+| 项 | 值 |
+|---|---|
+| fork | `https://github.com/CyL-Cly/cloudreve-desktop`（分支 `feat/yun139`；`upstream` 指回 `cloudreve/desktop`） |
+| 本地路径 | `E:\code\rust\cloudreve-desktop` |
+| 技术栈 | Tauri + React，上传实现在 Rust 侧 `crates/cloudreve-sync` |
+
+改动 4 个文件：
+
+| 文件 | 改动 |
+|---|---|
+| `crates/cloudreve-api/src/models/explorer.rs` | `PolicyType` 加 `Yun139`（**不加会让所有含 `storage_policy` 的响应反序列化失败**）；`UploadSessionRequest` 加 `content_hash` / `chunk_size` / `part_hashes` |
+| `crates/cloudreve-sync/src/uploader/providers/yun139.rs` | **新增**：分片大小选取、可导出中间状态的 SHA-256、分片 PUT（复用 s3 实现）、完成回调 |
+| `crates/cloudreve-sync/src/uploader/providers/mod.rs` | 注册 `Yun139`：`from_api` / `from_str` / `as_str` / 分片上传 / 完成回调分支 |
+| `crates/cloudreve-sync/src/uploader/mod.rs` | 建会话前解析目标策略（`get_file_info(extended=true)` + 按父目录进程内缓存），命中 139 时先算摘要再带字段建会话；校验服务端回显的 `chunk_size` 与摘要一致、拒绝客户端加密 |
+
+要点：
+- 分片规则与网页一致：`≥8MiB`、64 字节对齐、单会话 ≤100 片；`chunk_size` 由**客户端**先定，服务端原样回显。
+- 摘要需读一遍文件（大文件共读两遍），代价与网页相同。
+- 回调复用 `GET /callback/yun139/{sessionID}/{key}`；云盘侧 `/hcy/file/complete` 仍由服务端触发。
+- 本机 cargo 会沿用系统代理设置（`127.0.0.1:8848`，Clash 未开时不可用），必须加 `NO_PROXY=*`；USTC 源返回 403，可用 `sparse+https://rsproxy.cn/index/`。
+
+验证：`cargo check -p cloudreve-sync --all-targets` 零警告；`cargo test -p cloudreve-sync --lib` 的 6 个新单测全过（含与 `sha2` crate 逐长度对拍）。
+**未验证**：真机端到端（需 MSIX 安装 + 真实 139 策略）。
+**上游既有问题**（与本次改动无关）：`drive::ignore::tests::test_comment_and_empty_lines` 期望 `len()==1`，但 `IgnoreMatcher::new` 恒追加 3 条 office 临时文件默认规则，实际为 4。

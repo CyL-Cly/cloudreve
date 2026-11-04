@@ -104,6 +104,9 @@ type (
 		RemovePasskey(ctx context.Context, uid int, keyId string) error
 		// MarkPasskeyUsed updates passkey used at.
 		MarkPasskeyUsed(ctx context.Context, uid int, keyId string) error
+		// UpdatePasskeyCredential persists the rotated credential record (mainly
+		// the signature counter) and marks the passkey as used.
+		UpdatePasskeyCredential(ctx context.Context, uid int, keyId string, credential *webauthn.Credential) error
 		// CountByTimeRange count users by time range. Will return all records if start or end is nil.
 		CountByTimeRange(ctx context.Context, start, end *time.Time) (int, error)
 		// ListUsers list users with pagination.
@@ -216,6 +219,19 @@ func (c *userClient) RemovePasskey(ctx context.Context, uid int, keyId string) e
 
 func (c *userClient) MarkPasskeyUsed(ctx context.Context, uid int, keyId string) error {
 	_, err := c.client.Passkey.Update().Where(passkey.UserID(uid), passkey.CredentialID(keyId)).SetUsedAt(time.Now()).Save(ctx)
+	return err
+}
+
+func (c *userClient) UpdatePasskeyCredential(ctx context.Context, uid int, keyId string, credential *webauthn.Credential) error {
+	if credential == nil {
+		return errors.New("credential is required")
+	}
+
+	_, err := c.client.Passkey.Update().
+		Where(passkey.UserID(uid), passkey.CredentialID(keyId)).
+		SetCredential(credential).
+		SetUsedAt(time.Now()).
+		Save(ctx)
 	return err
 }
 
