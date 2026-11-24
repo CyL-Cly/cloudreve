@@ -398,3 +398,21 @@ func expireTimeToTTL(expireAt *time.Time) int {
 
 	return int(time.Until(*expireAt).Seconds())
 }
+
+// entityUrlCacheTTL is how long a generated source URL may stay in KV.
+// It is based on the *actual* URL expiry (after driver caps such as 139's
+// 15-minute MaxSourceExpire), not the requested EntityUrlValidDuration.
+func entityUrlCacheTTL(expireAt *time.Time, marginSec int) int {
+	return expireTimeToTTL(expireAt) - marginSec
+}
+
+// entityUrlCacheStillValid reports whether a cached source URL is still safe
+// to return. A URL with no expiry is treated as valid. URLs already inside
+// the safety margin must be regenerated so clients are not redirected to
+// an expired presigned object URL.
+func entityUrlCacheStillValid(expireAt *time.Time, marginSec int, now time.Time) bool {
+	if expireAt == nil {
+		return true
+	}
+	return now.Add(time.Duration(marginSec) * time.Second).Before(*expireAt)
+}

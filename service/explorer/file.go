@@ -700,8 +700,19 @@ func RedirectDirectLink(c *gin.Context, name string, download bool) error {
 		return err
 	}
 
+	// Set Cache-Control before writing the redirect. The previous order left
+	// 302s without a cache header, and max-age must not exceed the remaining
+	// life of the (possibly driver-capped) signed URL.
+	if earliestExpire != nil {
+		maxAge := int(time.Until(*earliestExpire).Seconds()) - settings.EntityUrlCacheMargin(c)
+		if maxAge < 0 {
+			maxAge = 0
+		}
+		c.Header("Cache-Control", fmt.Sprintf("private, max-age=%d", maxAge))
+	} else {
+		c.Header("Cache-Control", "private, no-store")
+	}
 	c.Redirect(http.StatusFound, res)
-	c.Header("Cache-Control", fmt.Sprintf("public, max-age=%d", int(earliestExpire.Sub(time.Now()).Seconds())))
 	return nil
 }
 

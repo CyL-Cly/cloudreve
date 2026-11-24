@@ -160,14 +160,20 @@ func (m *manager) GetUrlForRedirectedDirectLink(ctx context.Context, dl *ent.Dir
 		expire *time.Time
 	)
 
-	// Try to read from cache.
+	// Try to read from cache. Reject entries whose signed URL is already
+	// inside the safety margin, even if the KV TTL was computed from the
+	// longer requested expiry (e.g. 1h) instead of the driver cap (e.g. 15m).
 	cacheKey := entityUrlCacheKey(primaryEntity.ID(), int64(dl.Speed), dl.Name, o.IsDownload,
 		m.settings.SiteURL(ctx).String())
+	margin := m.settings.EntityUrlCacheMargin(ctx)
 	if cached, ok := m.kv.Get(cacheKey); ok {
 		cachedItem := cached.(EntityUrlCache)
-		res = cachedItem.Url
-		expire = cachedItem.ExpireAt
-	} else {
+		if entityUrlCacheStillValid(cachedItem.ExpireAt, margin, time.Now()) {
+			res = cachedItem.Url
+			expire = cachedItem.ExpireAt
+		}
+	}
+	if res == "" {
 		// Cache miss, Generate new url
 		policy, d, err := m.getEntityPolicyDriver(ctx, primaryEntity, nil)
 		if err != nil {
@@ -186,8 +192,8 @@ func (m *manager) GetUrlForRedirectedDirectLink(ctx context.Context, dl *ent.Dir
 			return "", nil, err
 		}
 
-		// Save into kv
-		cacheValidDuration := expireTimeToTTL(o.Expire) - m.settings.EntityUrlCacheMargin(ctx)
+		// Save into kv using the *capped* URL expiry, not the requested TTL.
+		cacheValidDuration := entityUrlCacheTTL(downloadUrl.ExpireAt, margin)
 		if cacheValidDuration > 0 {
 			m.kv.Set(cacheKey, EntityUrlCache{
 				Url:      downloadUrl.Url,
@@ -260,17 +266,20 @@ func (m *manager) GetEntityUrls(ctx context.Context, args []GetEntityUrlArgs, op
 		// Try to read from cache.
 		cacheKey := entityUrlCacheKey(target.ID(), o.DownloadSpeed, getEntityDisplayName(file, target), o.IsDownload,
 			m.settings.SiteURL(ctx).String())
+		margin := m.settings.EntityUrlCacheMargin(ctx)
 		if cached, ok := m.kv.Get(cacheKey); ok && !o.NoCache {
 			cachedItem := cached.(EntityUrlCache)
-			// Find the earliest expiry time
-			if cachedItem.ExpireAt != nil && (earliestExpireAt == nil || cachedItem.ExpireAt.Before(*earliestExpireAt)) {
-				earliestExpireAt = cachedItem.ExpireAt
+			if entityUrlCacheStillValid(cachedItem.ExpireAt, margin, time.Now()) {
+				// Find the earliest expiry time
+				if cachedItem.ExpireAt != nil && (earliestExpireAt == nil || cachedItem.ExpireAt.Before(*earliestExpireAt)) {
+					earliestExpireAt = cachedItem.ExpireAt
+				}
+				res[i] = EntityUrl{
+					Url:                        cachedItem.Url,
+					BrowserDownloadDisplayName: cachedItem.BrowserDownloadDisplayName,
+				}
+				continue
 			}
-			res[i] = EntityUrl{
-				Url:                        cachedItem.Url,
-				BrowserDownloadDisplayName: cachedItem.BrowserDownloadDisplayName,
-			}
-			continue
 		}
 
 		// Cache miss, Generate new url
@@ -292,8 +301,8 @@ func (m *manager) GetEntityUrls(ctx context.Context, args []GetEntityUrlArgs, op
 			earliestExpireAt = downloadUrl.ExpireAt
 		}
 
-		// Save into kv
-		cacheValidDuration := expireTimeToTTL(o.Expire) - m.settings.EntityUrlCacheMargin(ctx)
+		// Save into kv using the *capped* URL expiry, not the requested TTL.
+		cacheValidDuration := entityUrlCacheTTL(downloadUrl.ExpireAt, margin)
 		if cacheValidDuration > 0 {
 			m.kv.Set(cacheKey, EntityUrlCache{
 				Url:      downloadUrl.Url,
