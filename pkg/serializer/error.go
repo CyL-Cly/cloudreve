@@ -257,6 +257,10 @@ const (
 	CodeAnonymouseAccessDenied = 40088
 	// CodeInsufficientScope OAuth token scope insufficient
 	CodeInsufficientScope = 40089
+	// CodeRateLimitExceeded too many attempts, retry later
+	CodeRateLimitExceeded = 40090
+	// CodeSessionLocked the authentication session was locked after too many failures
+	CodeSessionLocked = 40091
 	// CodeDBError 数据库操作失败
 	CodeDBError = 50001
 	// CodeEncryptError 加密失败

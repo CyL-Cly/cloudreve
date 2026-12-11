@@ -49,6 +49,18 @@ func (c *oauthTestCache) Get(string) (any, bool)         { return c.code, c.code
 func (c *oauthTestCache) Set(string, any, int) error     { c.writes++; return nil }
 func (c *oauthTestCache) Delete(string, ...string) error { return nil }
 
+// Take mirrors the atomic fetch-and-delete used for single-use authorization
+// codes, so a second exchange of the same code fails.
+func (c *oauthTestCache) Take(string) (any, bool) {
+	if c.code == nil {
+		return nil, false
+	}
+
+	code := c.code
+	c.code = nil
+	return code, true
+}
+
 type oauthTestDep struct {
 	dependency.Dep
 	client *oauthTestClient

@@ -94,6 +94,13 @@ func (store *MemoStore) Get(key string) (any, bool) {
 	return getValue(store.Store.Load(key))
 }
 
+// Take atomically fetches and removes a value. sync.Map.LoadAndDelete
+// guarantees that two concurrent callers can never observe the same entry.
+func (store *MemoStore) Take(key string) (any, bool) {
+	raw, ok := store.Store.LoadAndDelete(key)
+	return getValue(raw, ok)
+}
+
 // Gets 批量取值
 func (store *MemoStore) Gets(keys []string, prefix string) (map[string]any, []string) {
 	var res = make(map[string]interface{})
@@ -153,8 +160,33 @@ func (store *MemoStore) Persist(path string) error {
 		return fmt.Errorf("failed to serialize cache: %s", err)
 	}
 
-	err = os.WriteFile(path, res, 0644)
-	return err
+	// SECURITY: the memory cache holds session identifiers, secret_key and
+	// encrypt_master_key. Only the owner may read it back.
+	return writeFilePrivate(path, res)
+}
+
+// persistFileMode is the permission used for the on-disk cache snapshot. It
+// must never be readable by other local users.
+const persistFileMode os.FileMode = 0o600
+
+// writeFilePrivate writes data to path with owner-only permissions, replacing
+// any pre-existing file atomically. The previous file, if it exists, is chmoded
+// before the write so a legacy 0644 snapshot cannot be swapped in.
+func writeFilePrivate(path string, data []byte) error {
+	// Correct a stale permission set left behind by an older release before
+	// creating the replacement file.
+	if util.Exists(path) {
+		if err := os.Chmod(path, persistFileMode); err != nil {
+			return fmt.Errorf("failed to tighten cache file permission: %w", err)
+		}
+	}
+
+	if err := os.WriteFile(path, data, persistFileMode); err != nil {
+		return err
+	}
+
+	// WriteFile honors the umask on create; enforce the mode explicitly.
+	return os.Chmod(path, persistFileMode)
 }
 
 // Restore memory cache from disk file

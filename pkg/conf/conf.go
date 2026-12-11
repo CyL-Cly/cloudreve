@@ -207,7 +207,10 @@ func getOverrideConfFromEnv(l logging.Logger) string {
 		}
 
 		confMaps[sectionKey[0]][sectionKey[1]] = configValue
-		l.Info("Override config %q = %q", configKey, configValue)
+		// SECURITY: never log the override value. Environment overrides carry
+		// plaintext secrets (DB password, SSO client secret, slave secret, ...),
+		// and startup logs are routinely shipped to third-party collectors.
+		l.Info("Override config %q from environment (value redacted)", configKey)
 	}
 
 	// generate ini content

@@ -318,6 +318,7 @@ func (m *CreateArchiveTask) createAndAwaitSlaveUploading(ctx context.Context, de
 			},
 			MaxParallel: dep.SettingProvider().MaxParallelTransfer(ctx),
 			UserID:      u.ID,
+			TempRoot:    m.state.SlaveCompressState.TempPath,
 		}
 
 		payloadStr, err := json.Marshal(payload)

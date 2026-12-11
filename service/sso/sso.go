@@ -24,11 +24,19 @@ import (
 const (
 	// StateCookieName is the cookie holding the PKCE state between authorize and callback.
 	StateCookieName = "cr_sso_state"
+	// TicketCookieName is the cookie carrying the one-time login ticket from the
+	// callback redirect to the frontend exchange call. The ticket is a bearer
+	// credential, so it must not travel in a URL query string (browser history,
+	// Referer headers, reverse proxy and APM access logs).
+	TicketCookieName = "cr_sso_ticket"
 	// TicketPrefix is the KV prefix for one-time login tickets.
 	TicketPrefix = "sso_ticket_"
 
 	stateTTL  = 600
 	ticketTTL = 180
+
+	// ticketCookiePath scopes the ticket cookie to the SSO endpoints only.
+	ticketCookiePath = constants.APIPrefix + "/session/sso"
 
 	// maxEmailLen matches the max length of the user email column.
 	maxEmailLen = 100
@@ -234,6 +242,30 @@ func clearStateCookie(c *gin.Context) {
 // ClearStateCookie drops the pending login state cookie.
 func ClearStateCookie(c *gin.Context) {
 	clearStateCookie(c)
+}
+
+// SetTicketCookie hands the one-time ticket to the browser out of band, so the
+// 302 that lands on the frontend route carries no credential in its URL.
+func SetTicketCookie(c *gin.Context, ticket string) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(TicketCookieName, ticket, ticketTTL, ticketCookiePath, "", isSecureRequest(c), true)
+}
+
+// ClearTicketCookie drops the ticket cookie once it has been consumed (or when
+// the exchange fails), so it cannot be replayed from the browser.
+func ClearTicketCookie(c *gin.Context) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(TicketCookieName, "", -1, ticketCookiePath, "", isSecureRequest(c), true)
+}
+
+// ReadTicketCookie returns the ticket left by the SSO callback redirect.
+func ReadTicketCookie(c *gin.Context) string {
+	raw, err := c.Cookie(TicketCookieName)
+	if err != nil {
+		return ""
+	}
+
+	return strings.TrimSpace(raw)
 }
 
 // readStateCookie returns the decoded pending login state.

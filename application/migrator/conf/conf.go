@@ -18,6 +18,8 @@ type database struct {
 	Port        int
 	Charset     string
 	UnixSocket  bool
+	// SSLMode is the TLS mode used when connecting to Postgres/MySQL.
+	SSLMode string
 }
 
 // system 系统通用配置

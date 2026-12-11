@@ -472,17 +472,55 @@ func (c *userClient) GetActiveByID(ctx context.Context, id int) (*ent.User, erro
 	).First(ctx)
 }
 
+// GetActiveByDavAccount authenticates a WebDAV basic-auth credential.
+//
+// SECURITY: the password is never compared in SQL. The database only stores an
+// argon2id hash, so the query loads the account rows for the given identifier
+// and verification happens in the application with a constant time compare.
 func (c *userClient) GetActiveByDavAccount(ctx context.Context, email, pwd string) (*ent.User, error) {
 	ctx = context.WithValue(ctx, LoadUserGroup{}, true)
-	return withUserEagerLoading(
+	candidates, err := withUserEagerLoading(
 		ctx,
 		c.client.User.Query().
 			Where(user.EmailEqualFold(email)).
 			Where(user.StatusEQ(user.StatusActive)).
-			WithDavAccounts(func(q *ent.DavAccountQuery) {
-				q.Where(davaccount.Password(pwd))
-			}),
-	).First(ctx)
+			WithDavAccounts(),
+	).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, candidate := range candidates {
+		matched := make([]*ent.DavAccount, 0, len(candidate.Edges.DavAccounts))
+		for _, account := range candidate.Edges.DavAccounts {
+			if !VerifyDavPassword(account.Password, pwd) {
+				continue
+			}
+
+			// Transparently upgrade a legacy plaintext row on first successful
+			// use, so old installations converge on hashed storage.
+			if NeedsDavPasswordRehash(account.Password) {
+				if hashed, hashErr := HashDavPassword(pwd); hashErr == nil {
+					if _, upgradeErr := c.client.DavAccount.UpdateOneID(account.ID).SetPassword(hashed).Save(ctx); upgradeErr == nil {
+						account.Password = hashed
+					}
+				}
+			}
+
+			matched = append(matched, account)
+		}
+
+		if len(matched) == 0 {
+			continue
+		}
+
+		// Only expose the accounts that actually authenticated, so the caller
+		// cannot pick up unrelated settings from a sibling account.
+		candidate.Edges.DavAccounts = matched
+		return candidate, nil
+	}
+
+	return nil, &ent.NotFoundError{}
 }
 
 func (c *userClient) GetLoginUserByID(ctx context.Context, uid int) (*ent.User, error) {

@@ -103,7 +103,9 @@ func main() {
 		fmt.Println()
 		fmt.Println("登录成功：")
 		fmt.Printf("  AccessKey(手机号)      : %s\n", account)
-		fmt.Printf("  SecretKey(令牌)        : %s\n", result.Token)
+		// The token is a bearer credential: print only a short prefix so the
+		// output can still be matched against a policy, and warn about it.
+		fmt.Printf("  SecretKey(令牌)        : %s... (已截断，完整值仅写入存储策略)\n", maskSecret(result.Token))
 		fmt.Printf("  BucketName(账号内部 ID): %s\n", result.UserDomainID)
 		fmt.Printf("  yun_channel(渠道号)    : %s\n", channel)
 	}
@@ -230,4 +232,14 @@ func updatePolicy(dbPath string, policyID int, phone, token, uni, channel string
 func fail(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
 	os.Exit(1)
+}
+
+// maskSecret returns a short, non-reversible prefix of a credential for display.
+func maskSecret(secret string) string {
+	const keep = 4
+	if len(secret) <= keep {
+		return "****"
+	}
+
+	return secret[:keep]
 }

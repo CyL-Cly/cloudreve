@@ -2,6 +2,7 @@ package dbfs
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 
 	"github.com/cloudreve/Cloudreve/v4/application/constants"
@@ -126,8 +127,9 @@ func (n *shareNavigator) Root(ctx context.Context, path *fs.URI) (*File, error) 
 
 	n.owner = share.Edges.User
 
-	// Check password
-	if share.Password != "" && share.Password != path.Password() {
+	// Check password. Compare in constant time so a remote attacker cannot use
+	// response timing to recover the password byte by byte.
+	if share.Password != "" && subtle.ConstantTimeCompare([]byte(share.Password), []byte(path.Password())) != 1 {
 		return nil, ErrShareIncorrectPassword
 	}
 

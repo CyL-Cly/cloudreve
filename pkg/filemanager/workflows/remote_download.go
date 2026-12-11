@@ -6,9 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
-	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -340,6 +337,7 @@ func (m *RemoteDownloadTask) slaveTransfer(ctx context.Context, dep dependency.D
 			Files:       []SlaveUploadEntity{},
 			MaxParallel: dep.SettingProvider().MaxParallelTransfer(ctx),
 			UserID:      u.ID,
+			TempRoot:    m.state.Status.SavePath,
 		}
 
 		// Construct files to be transferred
@@ -354,7 +352,15 @@ func (m *RemoteDownloadTask) slaveTransfer(ctx context.Context, dep dependency.D
 			}
 
 			dst := dstUri.JoinRaw(sanitizeFileName(f.Name))
-			src := path.Join(m.state.Status.SavePath, f.Name)
+			// SECURITY: the file name is attacker controlled (torrent/magnet
+			// metadata). resolveWithinRoot rejects traversal segments and
+			// verifies the resolved path stays under the download directory.
+			src, err := resolveWithinRoot(m.state.Status.SavePath, f.Name)
+			if err != nil {
+				m.l.Warning("Skipping file with unsafe name %q: %s", f.Name, err)
+				continue
+			}
+
 			payload.Files = append(payload.Files, SlaveUploadEntity{
 				Src:   src,
 				Uri:   dst,
@@ -468,8 +474,6 @@ func (m *RemoteDownloadTask) masterTransfer(ctx context.Context, dep dependency.
 	transferFunc := func(workerId int, file downloader.TaskFile) {
 		sanitizedName := sanitizeFileName(file.Name)
 		dst := dstUri.JoinRaw(sanitizedName)
-		src := filepath.FromSlash(path.Join(m.state.Status.SavePath, file.Name))
-		m.l.Info("Uploading file %s to %s...", src, sanitizedName, dst)
 
 		progressKey := fmt.Sprintf("%s%d", ProgressTypeUploadSinglePrefix, workerId)
 		m.Lock()
@@ -484,6 +488,19 @@ func (m *RemoteDownloadTask) masterTransfer(ctx context.Context, dep dependency.
 			worker <- workerId
 			wg.Done()
 		}()
+
+		// SECURITY: never trust the downloader-reported name to stay inside the
+		// download directory.
+		src, resolveErr := resolveWithinRoot(m.state.Status.SavePath, file.Name)
+		if resolveErr != nil {
+			m.l.Warning("Skipping file with unsafe name %q: %s", file.Name, resolveErr)
+			atomic.AddInt64(&uploadProgress.Current, file.Size)
+			atomic.AddInt64(&failed, 1)
+			ae.Add(file.Name, resolveErr)
+			return
+		}
+
+		m.l.Info("Uploading file %s to %s...", src, sanitizedName, dst)
 
 		fileStream, err := os.Open(src)
 		if err != nil {
@@ -678,7 +695,3 @@ func (m *RemoteDownloadTask) Progress(ctx context.Context) queue.Progresses {
 	return merged
 }
 
-func sanitizeFileName(name string) string {
-	r := strings.NewReplacer("\\", "_", ":", "_", "*", "_", "?", "_", "\"", "_", "<", "_", ">", "_", "|", "_")
-	return r.Replace(name)
-}

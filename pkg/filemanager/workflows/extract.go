@@ -201,14 +201,15 @@ func (m *ExtractArchiveTask) createSlaveExtractTask(ctx context.Context, dep dep
 	}
 
 	payload := &SlaveExtractArchiveTaskState{
-		FileName: archiveFile.DisplayName(),
-		Entity:   entityModel,
-		Policy:   policy,
-		Encoding: m.state.Encoding,
-		Dst:      m.state.Dst,
-		UserID:   user.ID,
-		Password: m.state.Password,
-		FileMask: m.state.FileMask,
+		FileName:        archiveFile.DisplayName(),
+		Entity:          entityModel,
+		Policy:          policy,
+		Encoding:        m.state.Encoding,
+		Dst:             m.state.Dst,
+		UserID:          user.ID,
+		Password:        m.state.Password,
+		FileMask:        m.state.FileMask,
+		DecompressLimit: user.Edges.Group.Settings.DecompressSize,
 	}
 
 	payloadStr, err := json.Marshal(payload)
@@ -353,6 +354,14 @@ func (m *ExtractArchiveTask) masterExtractArchive(ctx context.Context, dep depen
 	if m.state.ProcessedCursor != "" {
 		needSkipToCursor = true
 	}
+
+	// SECURITY: the limit above only bounds the *archive* size. A small archive
+	// can still expand into an unbounded amount of data (zip bomb), so the total
+	// uncompressed output must be accounted for here and the extraction aborted
+	// as soon as it exceeds the same budget.
+	decompressLimit := user.Edges.Group.Settings.DecompressSize
+	var extractedSize int64
+
 	m.Lock()
 	m.progress[ProgressTypeExtractCount] = &queue.Progress{}
 	m.progress[ProgressTypeExtractSize] = &queue.Progress{}
@@ -360,6 +369,16 @@ func (m *ExtractArchiveTask) masterExtractArchive(ctx context.Context, dep depen
 
 	// extract and upload
 	err = extractor.Extract(ctx, readStream, func(ctx context.Context, f archives.FileInfo) error {
+		if decompressLimit > 0 && !f.FileInfo.IsDir() {
+			total := atomic.AddInt64(&extractedSize, f.Size())
+			if total < 0 || total > decompressLimit {
+				m.l.Warning("Extracted size exceeds the limit %d, aborting...", decompressLimit)
+				// A non-critical error aborts the extractor without retrying the
+				// whole archive: retrying would only burn the same budget again.
+				return fmt.Errorf("extracted size exceeds the limit %d", decompressLimit)
+			}
+		}
+
 		if needSkipToCursor && f.NameInArchive != m.state.ProcessedCursor {
 			atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 			atomic.AddInt64(&m.progress[ProgressTypeExtractSize].Current, f.Size())
@@ -574,6 +593,10 @@ type (
 		ProcessedCursor string             `json:"processed_cursor,omitempty"`
 		Password        string             `json:"password,omitempty"`
 		FileMask        []string           `json:"file_mask,omitempty"`
+		// DecompressLimit is the max total uncompressed size the master allows
+		// for this extraction (0 = unlimited). It is enforced on the slave too,
+		// because the slave does the actual expansion.
+		DecompressLimit int64 `json:"decompress_limit,omitempty"`
 	}
 )
 
@@ -734,8 +757,21 @@ func (m *SlaveExtractArchiveTask) Do(ctx context.Context) (task.Status, error) {
 		needSkipToCursor = true
 	}
 
+	// SECURITY: bound the total uncompressed output, not just the archive size,
+	// so a decompression bomb cannot exhaust the slave's disk or storage quota.
+	decompressLimit := m.state.DecompressLimit
+	var extractedSize int64
+
 	// 3. Extract and upload
 	err = extractor.Extract(ctx, readStream, func(ctx context.Context, f archives.FileInfo) error {
+		if decompressLimit > 0 && !f.FileInfo.IsDir() {
+			total := atomic.AddInt64(&extractedSize, f.Size())
+			if total < 0 || total > decompressLimit {
+				m.l.Warning("Extracted size exceeds the limit %d, aborting...", decompressLimit)
+				return fmt.Errorf("extracted size exceeds the limit %d", decompressLimit)
+			}
+		}
+
 		if needSkipToCursor && f.NameInArchive != m.state.ProcessedCursor {
 			atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 			atomic.AddInt64(&m.progress[ProgressTypeExtractSize].Current, f.Size())

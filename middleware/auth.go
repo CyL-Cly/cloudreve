@@ -162,8 +162,15 @@ func WebDAVAuth() gin.HandlerFunc {
 
 		// 检查是否只读
 		if expectedUser.Edges.DavAccounts[0].Options.Enabled(int(types.DavAccountReadOnly)) {
+			// Use an allowlist rather than a denylist: the previous denylist
+			// missed PROPPATCH, which let a read-only account rewrite metadata
+			// (see pkg/webdav/prop.go PatchMedata). Anything that is not a pure
+			// read is rejected.
 			switch c.Request.Method {
-			case http.MethodDelete, http.MethodPut, "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK":
+			case http.MethodGet, http.MethodHead, http.MethodOptions,
+				"PROPFIND", "REPORT":
+				// allowed
+			default:
 				c.Status(http.StatusForbidden)
 				c.Abort()
 				return

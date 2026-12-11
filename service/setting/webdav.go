@@ -91,9 +91,18 @@ type (
 		Readonly        bool   `json:"readonly"`
 		Proxy           bool   `json:"proxy"`
 		DisableSysFiles bool   `json:"disable_sys_files"`
+		// ResetPassword asks the server to generate a new credential for an
+		// existing account, so a leaked password can be rotated in place.
+		ResetPassword bool `json:"reset_password"`
 	}
 	CreateDavAccountParamCtx struct{}
 )
+
+// generateDavPassword creates a random account credential. The generator must be
+// cryptographically secure: this value is the only secret protecting the mount.
+func generateDavPassword() string {
+	return util.RandStringRunesCrypto(32)
+}
 
 // Create 创建WebDAV账号
 func (service *CreateDavAccountService) Create(c *gin.Context) (*DavAccount, error) {
@@ -105,19 +114,23 @@ func (service *CreateDavAccountService) Create(c *gin.Context) (*DavAccount, err
 		return nil, err
 	}
 
+	password := generateDavPassword()
 	davAccountClient := dep.DavAccountClient()
-	account, err := davAccountClient.Create(c, &inventory.CreateDavAccountParams{
+	created, err := davAccountClient.Create(c, &inventory.CreateDavAccountParams{
 		UserID:   user.ID,
 		Name:     service.Name,
 		URI:      service.Uri,
-		Password: util.RandString(32, util.RandomLowerCases),
+		Password: password,
 		Options:  bs,
 	})
 	if err != nil {
 		return nil, serializer.NewError(serializer.CodeDBError, "Failed to create dav account", err)
 	}
 
-	accountRes := BuildDavAccount(account, dep.HashIDEncoder())
+	accountRes := BuildDavAccount(created.Account, dep.HashIDEncoder())
+	// The stored credential is a one-way hash, so the plaintext is handed back
+	// exactly once, right after creation.
+	accountRes.Password = created.Password
 	return &accountRes, nil
 }
 
@@ -129,8 +142,7 @@ func (service *CreateDavAccountService) Update(c *gin.Context) (*DavAccount, err
 
 	// Find existing account
 	davAccountClient := dep.DavAccountClient()
-	account, err := davAccountClient.GetByIDAndUserID(c, accountId, user.ID)
-	if err != nil {
+	if _, err := davAccountClient.GetByIDAndUserID(c, accountId, user.ID); err != nil {
 		return nil, serializer.NewError(serializer.CodeNotFound, "Account not exist", err)
 	}
 
@@ -139,17 +151,24 @@ func (service *CreateDavAccountService) Update(c *gin.Context) (*DavAccount, err
 		return nil, err
 	}
 
-	// Update account
-	account, err = davAccountClient.Update(c, accountId, &inventory.CreateDavAccountParams{
+	params := &inventory.CreateDavAccountParams{
 		Name:    service.Name,
 		URI:     service.Uri,
 		Options: bs,
-	})
+	}
+	if service.ResetPassword {
+		params.RotatePassword = true
+		params.Password = generateDavPassword()
+	}
+
+	// Update account
+	updated, err := davAccountClient.Update(c, accountId, params)
 	if err != nil {
 		return nil, serializer.NewError(serializer.CodeDBError, "Failed to update dav account", err)
 	}
 
-	accountRes := BuildDavAccount(account, dep.HashIDEncoder())
+	accountRes := BuildDavAccount(updated.Account, dep.HashIDEncoder())
+	accountRes.Password = updated.Password
 	return &accountRes, nil
 }
 

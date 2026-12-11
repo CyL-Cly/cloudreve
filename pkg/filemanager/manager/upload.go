@@ -629,14 +629,22 @@ func (m *UploadSentinelCheckTask) Do(ctx context.Context) (task.Status, error) {
 		return task.StatusError, err
 	}
 
+	// Drivers that allocate the remote object before the callback (139)
+	// record its id on the session. That object is not addressable by the
+	// save path, so CancelToken is the only way to remove it. The save-path
+	// delete still runs afterwards and is a no-op when the path was never
+	// materialized.
+	if state.Session != nil && state.Session.Credential != "" {
+		if err := d.CancelToken(ctx, state.Session); err != nil {
+			l.Debug("Failed to cancel token [%d]: %s", state.Session.EntityID, err)
+			return task.StatusError, err
+		}
+	}
+
 	_, err = d.Delete(ctx, entity.Source())
 	if err != nil {
 		l.Debug("Failed to delete entity source [%d]: %s", state.Session.EntityID, err)
 		return task.StatusError, err
-	}
-
-	if err := d.CancelToken(ctx, state.Session); err != nil {
-		l.Debug("Failed to cancel token [%d]: %s", state.Session.EntityID, err)
 	}
 
 	return task.StatusCompleted, nil

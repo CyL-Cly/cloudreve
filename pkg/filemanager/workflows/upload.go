@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -35,6 +36,9 @@ type (
 		Transferred          map[int]interface{} `json:"transferred"`
 		UserID               int                 `json:"user_id"`
 		First5TransferErrors string              `json:"first_5_transfer_errors,omitempty"`
+		// TempRoot is the temp folder the master created for this task. Every
+		// Src must resolve inside it.
+		TempRoot string `json:"temp_root,omitempty"`
 	}
 	SlaveUploadTask struct {
 		*queue.InMemoryTask
@@ -131,6 +135,16 @@ func (t *SlaveUploadTask) Do(ctx context.Context) (task.Status, error) {
 			wg.Done()
 		}()
 
+		// SECURITY: file.Src is read off the task payload. Verify it stays under
+		// the task temp folder before opening it, so a forged or corrupted
+		// payload cannot make the slave read arbitrary local files.
+		if err := t.validateSourcePath(file.Src); err != nil {
+			t.l.Warning("Refusing to open file %s: %s", file.Src, err)
+			atomic.AddInt64(&fileProgress.Current, file.Size)
+			ae.Add(path.Base(file.Src), err)
+			return
+		}
+
 		handle, err := os.Open(filepath.FromSlash(file.Src))
 		if err != nil {
 			t.l.Warning("Failed to open file %s: %s", file.Src, err.Error())
@@ -222,8 +236,34 @@ func (t *SlaveUploadTask) Do(ctx context.Context) (task.Status, error) {
 	return task.StatusCompleted, nil
 }
 
-func (m *SlaveUploadTask) Progress(ctx context.Context) queue.Progresses {
-	m.Lock()
+// validateSourcePath ensures a task-supplied source path resolves inside the
+// task's temp folder. Compressed archives and remote-download files always land
+// there, so anything outside is either tampering or a bug.
+func (t *SlaveUploadTask) validateSourcePath(src string) error {
+	if src == "" {
+		return fmt.Errorf("empty source path")
+	}
+
+	clean := filepath.Clean(filepath.FromSlash(src))
+	if !filepath.IsAbs(clean) {
+		return fmt.Errorf("source path %q is not absolute", src)
+	}
+
+	// TempRoot is filled in by the producer; fall back to the platform data
+	// folder when an older payload omits it.
+	root := filepath.Clean(filepath.FromSlash(t.state.TempRoot))
+	if root == "" || root == "." {
+		return fmt.Errorf("task has no temp root, refusing to open %q", src)
+	}
+
+	if clean != root && !strings.HasPrefix(clean, root+string(filepath.Separator)) {
+		return fmt.Errorf("source path %q escapes the task temp folder", src)
+	}
+
+	return nil
+}
+
+func (m *SlaveUploadTask) Progress(ctx context.Context) queue.Progresses {	m.Lock()
 	defer m.Unlock()
 
 	res := make(queue.Progresses)

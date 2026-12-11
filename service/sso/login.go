@@ -46,7 +46,10 @@ type (
 	ExchangeParamCtx struct{}
 	// ExchangeService trades a one-time ticket for a Cloudreve token pair.
 	ExchangeService struct {
-		Ticket string `form:"ticket" json:"ticket" binding:"required"`
+		// Ticket is the one-time ticket. It is normally delivered by the
+		// HttpOnly cookie set on the callback redirect; the body field is kept
+		// as a fallback for non-browser clients and is optional.
+		Ticket string `form:"ticket" json:"ticket"`
 	}
 )
 
@@ -170,13 +173,20 @@ func (s *ExchangeService) Exchange(c *gin.Context) (string, *usersvc.BuiltinLogi
 		return "", nil, err
 	}
 
+	ticket := strings.TrimSpace(s.Ticket)
+	if ticket == "" {
+		return "", nil, serializer.NewError(serializer.CodeCredentialInvalid, "SSO ticket is invalid or expired", nil)
+	}
+
+	// SECURITY: the ticket must be redeemed exactly once. Take() performs an
+	// atomic fetch-and-delete, so two concurrent exchanges of the same ticket
+	// cannot both succeed (the previous Get + Delete pair was racy and also
+	// ignored the delete error).
 	dep := dependency.FromContext(c)
-	key := TicketPrefix + s.Ticket
-	raw, ok := dep.KV().Get(key)
+	raw, ok := dep.KV().Take(TicketPrefix + ticket)
 	if !ok {
 		return "", nil, serializer.NewError(serializer.CodeCredentialInvalid, "SSO ticket is invalid or expired", nil)
 	}
-	_ = dep.KV().Delete(TicketPrefix, s.Ticket)
 
 	uid, ok := raw.(int)
 	if !ok {
@@ -232,6 +242,16 @@ func ensureUser(c *gin.Context, cfg *conf.Sso, identity *ssokit.Identity) (*ent.
 		return nil, serializer.NewError(serializer.CodeNoPermissionErr, "No local account is bound to this SSO identity", err)
 	}
 
+	// SECURITY: auto-registration must obey the global sign-up switch, exactly
+	// like the password registration endpoint. Otherwise a deployment that
+	// deliberately closed registration would still let any IdP user create a
+	// local account, and the first of them would be promoted to admin by the
+	// "first user becomes admin" rule.
+	if !dep.SettingProvider().RegisterEnabled(c) {
+		return nil, serializer.NewError(serializer.CodeNoPermissionErr,
+			"Registration is disabled; no local account is bound to this SSO identity", nil)
+	}
+
 	groupID := cfg.GroupID
 	if groupID <= 0 {
 		groupID = dep.SettingProvider().DefaultGroup(c)
@@ -261,6 +281,13 @@ func ensureUser(c *gin.Context, cfg *conf.Sso, identity *ssokit.Identity) (*ent.
 		return nil, serializer.NewError(serializer.CodeEmailExisted,
 			"Email derived from the SSO identity is already registered locally; contact the administrator to bind the accounts", createErr)
 	default:
+		// The insert can also lose the race against a concurrent registration of
+		// the same IdP identity, which the unique index on sso_sub now rejects.
+		// Re-check the binding and sign that account in rather than failing.
+		if bound, lookupErr := userClient.GetBySsoSub(ctx, identity.UserID); lookupErr == nil {
+			return checkStatus(bound)
+		}
+
 		return nil, serializer.NewError(serializer.CodeInternalSetting, "Failed to create local account", createErr)
 	}
 }

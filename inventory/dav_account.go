@@ -17,10 +17,12 @@ type (
 		TxOperator
 		// List returns a list of dav accounts with the given args.
 		List(ctx context.Context, args *ListDavAccountArgs) (*ListDavAccountResult, error)
-		// Create creates a new dav account.
-		Create(ctx context.Context, params *CreateDavAccountParams) (*ent.DavAccount, error)
-		// Update updates a dav account.
-		Update(ctx context.Context, id int, params *CreateDavAccountParams) (*ent.DavAccount, error)
+		// Create creates a new dav account and returns the plaintext credential
+		// alongside it (the stored value is a one-way hash).
+		Create(ctx context.Context, params *CreateDavAccountParams) (*CreateDavAccountResult, error)
+		// Update updates a dav account. When params.RotatePassword is set, the
+		// returned result carries the new plaintext credential.
+		Update(ctx context.Context, id int, params *CreateDavAccountParams) (*CreateDavAccountResult, error)
 		// GetByIDAndUserID returns the dav account with given id and user id.
 		GetByIDAndUserID(ctx context.Context, id, userID int) (*ent.DavAccount, error)
 		// Delete deletes the dav account.
@@ -40,7 +42,19 @@ type (
 		Name     string
 		URI      string
 		Password string
-		Options  *boolset.BooleanSet
+		// RotatePassword replaces the stored credential on update. The new
+		// plaintext is supplied in Password; it is hashed before storage and is
+		// never readable back from the database.
+		RotatePassword bool
+		Options        *boolset.BooleanSet
+	}
+
+	// CreateDavAccountResult carries the created account together with the
+	// plaintext credential, which is only ever returned at creation/rotation
+	// time because the stored value is a one-way hash.
+	CreateDavAccountResult struct {
+		Account  *ent.DavAccount
+		Password string
 	}
 )
 
@@ -66,15 +80,25 @@ func (c *davAccountClient) GetClient() *ent.Client {
 	return c.client
 }
 
-func (c *davAccountClient) Create(ctx context.Context, params *CreateDavAccountParams) (*ent.DavAccount, error) {
-	account := c.client.DavAccount.Create().
+func (c *davAccountClient) Create(ctx context.Context, params *CreateDavAccountParams) (*CreateDavAccountResult, error) {
+	// SECURITY: never persist the plaintext credential.
+	hashed, err := HashDavPassword(params.Password)
+	if err != nil {
+		return nil, fmt.Errorf("failed to hash dav account password: %w", err)
+	}
+
+	account, err := c.client.DavAccount.Create().
 		SetOwnerID(params.UserID).
 		SetName(params.Name).
 		SetURI(params.URI).
-		SetPassword(params.Password).
-		SetOptions(params.Options)
+		SetPassword(hashed).
+		SetOptions(params.Options).
+		Save(ctx)
+	if err != nil {
+		return nil, err
+	}
 
-	return account.Save(ctx)
+	return &CreateDavAccountResult{Account: account, Password: params.Password}, nil
 }
 
 func (c *davAccountClient) GetByIDAndUserID(ctx context.Context, id, userID int) (*ent.DavAccount, error) {
@@ -83,13 +107,33 @@ func (c *davAccountClient) GetByIDAndUserID(ctx context.Context, id, userID int)
 		First(ctx)
 }
 
-func (c *davAccountClient) Update(ctx context.Context, id int, params *CreateDavAccountParams) (*ent.DavAccount, error) {
+func (c *davAccountClient) Update(ctx context.Context, id int, params *CreateDavAccountParams) (*CreateDavAccountResult, error) {
 	account := c.client.DavAccount.UpdateOneID(id).
 		SetName(params.Name).
 		SetURI(params.URI).
 		SetOptions(params.Options)
 
-	return account.Save(ctx)
+	plaintext := ""
+	if params.RotatePassword {
+		if params.Password == "" {
+			return nil, fmt.Errorf("a new password is required to rotate the credential")
+		}
+
+		hashed, err := HashDavPassword(params.Password)
+		if err != nil {
+			return nil, fmt.Errorf("failed to hash dav account password: %w", err)
+		}
+
+		account.SetPassword(hashed)
+		plaintext = params.Password
+	}
+
+	updated, err := account.Save(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return &CreateDavAccountResult{Account: updated, Password: plaintext}, nil
 }
 
 func (c *davAccountClient) Delete(ctx context.Context, id int) error {

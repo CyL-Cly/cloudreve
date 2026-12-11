@@ -69,7 +69,9 @@ func NewEnvOverrideStore(next SettingStoreAdapter, l logging.Logger) SettingStor
 		if strings.HasPrefix(kv[0], EnvSettingOverwritePrefix) {
 			key := strings.TrimPrefix(kv[0], EnvSettingOverwritePrefix)
 			defaults[key] = kv[1]
-			l.Info("Override setting %q with value %q from environment", key, kv[1])
+			// SECURITY: setting overrides include secret_key, encrypt_master_key
+			// and smtp_pass; the value must never reach the logs.
+			l.Info("Override setting %q from environment (value redacted)", key)
 		}
 	}
 

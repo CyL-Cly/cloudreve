@@ -16,6 +16,12 @@ services:
       - CR_CONF_Database.User=cloudreve
       - CR_CONF_Database.Name=cloudreve
       - CR_CONF_Database.Port=5432
+      # Must match POSTGRES_PASSWORD below. Keep both containers on the private
+      # compose network; the database port is never published to the host.
+      - CR_CONF_Database.Password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      # Traffic between these two containers stays on the docker bridge. Switch
+      # to verify-full (with a mounted CA) if the database moves off-host.
+      - CR_CONF_Database.SSLMode=disable
       - CR_CONF_Redis.Server=redis:6379
     volumes:
       - backend_data:/cloudreve/data
@@ -30,7 +36,9 @@ services:
     environment:
       - POSTGRES_USER=cloudreve
       - POSTGRES_DB=cloudreve
-      - POSTGRES_HOST_AUTH_METHOD=trust
+      # SECURITY: never use POSTGRES_HOST_AUTH_METHOD=trust here. Supply the
+      # password through a .env file that is not committed to version control.
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - database_postgres:/var/lib/postgresql/data
 

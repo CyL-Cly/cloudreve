@@ -49,11 +49,15 @@ type (
 )
 
 // features 声明驱动的静态能力。
-// 上传由驱动在 Put 中同步完成，无需依赖 Cloudreve 的上传哨兵。
+// 直传在回调之前就在云盘创建了文件，会话过期后由哨兵调用 CancelToken 清掉。
 var features = &boolset.BooleanSet{}
 
 func init() {
-	boolset.Sets(map[driver.HandlerCapability]bool{}, features)
+	// 直传在回调之前就在云盘创建了文件，会话过期后必须由哨兵清掉，
+	// 否则目录里会留下无法覆盖的 0 字节同名文件。
+	boolset.Sets(map[driver.HandlerCapability]bool{
+		driver.HandlerCapabilityUploadSentinelRequired: true,
+	}, features)
 }
 
 const (
@@ -332,6 +336,13 @@ func (h *Driver) Put(ctx context.Context, file *fs.UploadRequest) error {
 			fmt.Sprintf("139 driver supports uploads up to %d bytes per file", maxSinglePartSize), nil)
 	}
 
+	// 云盘不接受 0 字节文件（PC 客户端同样直接报「文件大小为 0」），
+	// 提前拦下比把空分片发给对端再收到 04000002 更明确。
+	if file.Props.Size == 0 {
+		return serializer.NewError(serializer.CodeInvalidContentLength,
+			"139 云盘不支持上传空文件（0 字节）", nil)
+	}
+
 	savePath := cleanPath(file.Props.SavePath)
 	parent := path.Dir(savePath)
 	name := path.Base(savePath)
@@ -348,7 +359,10 @@ func (h *Driver) Put(ctx context.Context, file *fs.UploadRequest) error {
 	defer os.Remove(tmpName)
 
 	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), file)
+	// Cap the copy: the declared size is client supplied, so a caller that
+	// streams more data than it announced must not be able to fill the temp
+	// volume. One extra byte is enough to detect the overflow.
+	written, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(file, maxSinglePartSize+1))
 	closeErr := tmp.Close()
 	if err != nil {
 		return serializer.NewError(serializer.CodeIOFailed, "failed to receive upload body", err)
@@ -357,14 +371,14 @@ func (h *Driver) Put(ctx context.Context, file *fs.UploadRequest) error {
 		return serializer.NewError(serializer.CodeIOFailed, "failed to flush upload temp file", closeErr)
 	}
 
-	if written != file.Props.Size {
-		return serializer.NewError(serializer.CodeInvalidContentLength,
-			fmt.Sprintf("uploaded size mismatch, expected %d, got %d", file.Props.Size, written), nil)
-	}
-
 	if written > maxSinglePartSize {
 		return serializer.NewError(serializer.CodeFileTooLarge,
 			fmt.Sprintf("139 driver supports uploads up to %d bytes per file", maxSinglePartSize), nil)
+	}
+
+	if written != file.Props.Size {
+		return serializer.NewError(serializer.CodeInvalidContentLength,
+			fmt.Sprintf("uploaded size mismatch, expected %d, got %d", file.Props.Size, written), nil)
 	}
 
 	sum := hex.EncodeToString(hasher.Sum(nil))
@@ -375,7 +389,9 @@ func (h *Driver) Put(ctx context.Context, file *fs.UploadRequest) error {
 			fmt.Sprintf("failed to prepare parent folder %q", parent), err)
 	}
 
-	src, err := os.Open(tmpName)
+	// 临时文件刚写完，可能被杀软扫描或索引器短暂独占；等占用解除再读，
+	// 而不是直接判定上传失败。
+	src, err := openFileWithOccupiedRetry(ctx, h.l, tmpName)
 	if err != nil {
 		return serializer.NewError(serializer.CodeIOFailed, "failed to reopen upload temp file", err)
 	}
@@ -400,18 +416,49 @@ func (h *Driver) Delete(ctx context.Context, files ...string) ([]string, error) 
 		failed []string
 	)
 
+	// 按父目录分组后再解析：云盘接口以 fileId 为主键，逐文件 Lookup 会让
+	// 每个路径都从根目录逐级解析、逐页扫描，批量删除时开销是 O(文件数 × 深度)。
+	// 分组后每个父目录只解析一次、只列一页集合。
+	groups := make(map[string][]string, len(files))
 	for _, f := range files {
-		entry, err := h.client.Lookup(ctx, f)
+		cleaned := cleanPath(f)
+		parent := path.Dir(cleaned)
+		groups[parent] = append(groups[parent], cleaned)
+	}
+
+	for parent, paths := range groups {
+		parentID, err := h.client.LookupDir(ctx, parent)
 		if err != nil {
-			h.l.Warning("Failed to locate %q in 139 cloud: %s", f, err)
-			failed = append(failed, f)
+			h.l.Warning("Failed to resolve parent %q in 139 cloud: %s", parent, err)
+			failed = append(failed, paths...)
 			continue
 		}
-		if entry == nil {
-			// 云端已不存在，视为删除成功
+		if parentID == "" {
+			// 父目录已不存在，其下文件自然也不存在，视为删除成功
 			continue
 		}
-		ids = append(ids, entry.FileID)
+
+		entries, err := h.client.ListAll(ctx, parentID)
+		if err != nil {
+			h.l.Warning("Failed to list %q in 139 cloud: %s", parent, err)
+			failed = append(failed, paths...)
+			continue
+		}
+
+		byName := make(map[string]string, len(entries))
+		for idx := range entries {
+			byName[entries[idx].Name] = entries[idx].FileID
+		}
+
+		for _, p := range paths {
+			name := path.Base(p)
+			id, ok := byName[name]
+			if !ok {
+				// 云端已不存在，视为删除成功
+				continue
+			}
+			ids = append(ids, id)
+		}
 	}
 
 	if len(ids) == 0 {
@@ -442,6 +489,9 @@ func (h *Driver) Thumb(ctx context.Context, expire *time.Time, ext string, e fs.
 }
 
 // Source 获取下载地址。
+//
+// 云盘按 fileId 签发预签名地址，fileName 仅用于生成下载文件名，因此当调用方
+// 指定 DisplayName（另存为/重命名下载）时应以它为准，而不是云端条目名。
 func (h *Driver) Source(ctx context.Context, e fs.Entity, args *driver.GetSourceArgs) (string, error) {
 	if err := h.ensureFreshToken(ctx); err != nil {
 		return "", err
@@ -455,7 +505,12 @@ func (h *Driver) Source(ctx context.Context, e fs.Entity, args *driver.GetSource
 		return "", fs.ErrEntityNotExist
 	}
 
-	return h.client.GetDownloadURL(ctx, entry.FileID, entry.Name)
+	fileName := entry.Name
+	if args != nil && args.DisplayName != "" {
+		fileName = args.DisplayName
+	}
+
+	return h.client.GetDownloadURL(ctx, entry.FileID, fileName)
 }
 
 // Token 客户端直传凭证。
@@ -492,6 +547,11 @@ func (h *Driver) Token(ctx context.Context, uploadSession *fs.UploadSession, fil
 	size := props.Size
 	if size < 0 {
 		return nil, serializer.NewError(serializer.CodeParamErr, "invalid file size", nil)
+	}
+	if size == 0 {
+		// 云盘不接受 0 字节文件，直传同样在建会话阶段就会被拒绝
+		return nil, serializer.NewError(serializer.CodeInvalidContentLength,
+			"139 云盘不支持上传空文件（0 字节）", nil)
 	}
 
 	partCount := int((size + partSize - 1) / partSize)
@@ -551,7 +611,7 @@ func (h *Driver) Token(ctx context.Context, uploadSession *fs.UploadSession, fil
 		return nil, serializer.NewError(serializer.CodeIOFailed, "failed to create upload session on 139 cloud", err)
 	}
 
-	// 记录云盘侧标识，供 CompleteUpload 结束会话使用
+	// 记录云盘侧标识，供 CompleteUpload 结束会话、CancelToken 清理未完成对象使用。
 	uploadSession.UploadID = data.UploadID
 	uploadSession.Credential = data.FileID
 	uploadSession.ChunkSize = partSize
@@ -581,8 +641,21 @@ func (h *Driver) Token(ctx context.Context, uploadSession *fs.UploadSession, fil
 	}, nil
 }
 
-// CancelToken 直传会话尚未结束，此处无需额外清理。
+// CancelToken 清理一次被中断的直传。
+//
+// /hcy/file/create 在浏览器传完分片之前就已经在云盘落下一个 0 字节文件。
+// 会话取消（用户取消、上传失败、哨兵超时）时必须把它移入回收站，否则重试
+// 会撞上同名对象。秒传没有未完成对象，不需要清理。
 func (h *Driver) CancelToken(ctx context.Context, uploadSession *fs.UploadSession) error {
+	if uploadSession == nil || uploadSession.Credential == "" || uploadSession.UploadID == "" {
+		return nil
+	}
+	if err := h.ensureFreshToken(ctx); err != nil {
+		return err
+	}
+	if err := h.client.Trash(ctx, []string{uploadSession.Credential}); err != nil {
+		return serializer.NewError(serializer.CodeIOFailed, "failed to remove unfinished 139 upload", err)
+	}
 	return nil
 }
 
@@ -637,6 +710,17 @@ func (h *Driver) List(ctx context.Context, base string, onProgress driver.ListPr
 		return nil, nil
 	}
 
+	return h.listDirByID(ctx, dirID, base, rootPath, onProgress, recursive)
+}
+
+// listDirByID 从已解析的目录 ID 列出内容；递归时直接复用父列表返回的 fileId
+// 继续展开，避免每个子目录都从根目录重新逐级解析（否则开销是 O(深度²)）。
+func (h *Driver) listDirByID(
+	ctx context.Context,
+	dirID, base, rootPath string,
+	onProgress driver.ListProgressFunc,
+	recursive bool,
+) ([]fs.PhysicalObject, error) {
 	entries, err := h.client.ListAll(ctx, dirID)
 	if err != nil {
 		return nil, err
@@ -679,7 +763,7 @@ func (h *Driver) List(ctx context.Context, base string, onProgress driver.ListPr
 		if !entries[idx].IsDir() {
 			continue
 		}
-		sub, err := h.List(ctx, path.Join(base, entries[idx].Name), onProgress, recursive)
+		sub, err := h.listDirByID(ctx, entries[idx].FileID, path.Join(base, entries[idx].Name), rootPath, onProgress, recursive)
 		if err != nil {
 			h.l.Warning("Failed to list %q recursively: %s", entries[idx].Name, err)
 			continue

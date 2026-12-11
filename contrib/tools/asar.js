@@ -130,9 +130,19 @@ function main() {
         const outDir = rest[1];
         if (!prefix || !outDir) throw new Error('用法：dump <前缀> <输出目录>');
         const norm = prefix.startsWith('/') ? prefix : '/' + prefix;
+        const root = path.resolve(outDir);
         const targets = asar.files.filter((f) => f.path.startsWith(norm));
         for (const f of targets) {
-          const dst = path.join(outDir, f.path.replace(/^\//, ''));
+          // SECURITY: the entry path comes from the asar header, which is
+          // attacker controlled for an untrusted archive. Resolve it and refuse
+          // anything that would land outside the output directory.
+          const rel = f.path.replace(/^\/+/, '');
+          const dst = path.resolve(root, rel);
+          if (dst !== root && !dst.startsWith(root + path.sep)) {
+            console.error(`跳过越界路径：${f.path}`);
+            continue;
+          }
+
           fs.mkdirSync(path.dirname(dst), { recursive: true });
           fs.writeFileSync(dst, asar.readFile(f));
         }

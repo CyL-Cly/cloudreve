@@ -25,6 +25,12 @@ type Driver interface {
 	// Delete values by [Prefix + key]. If no ket is presented, all keys with given prefix will be deleted.
 	Delete(prefix string, keys ...string) error
 
+	// Take atomically fetches and deletes the value stored at key. It returns
+	// false when the key does not exist or could not be consumed, in which case
+	// the caller MUST NOT treat the value as redeemed. Implementations must be
+	// atomic so a one-time credential cannot be redeemed twice concurrently.
+	Take(key string) (any, bool)
+
 	// Save in-memory cache to disk
 	Persist(path string) error
 

@@ -2,6 +2,7 @@ package routers
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/cloudreve/Cloudreve/v4/application/constants"
 	"github.com/cloudreve/Cloudreve/v4/application/dependency"
@@ -298,6 +299,15 @@ func initMasterRouter(dep dependency.Dep) *gin.Engine {
 				)
 				// 2-factor authentication
 				token.POST("2fa",
+					// SECURITY: the 2FA session lives for 600s and a TOTP code is
+					// only 6 digits, so an unbounded retry loop is a practical
+					// brute-force oracle. Apply the login captcha policy and a
+					// per-IP rate limit, and the handler itself locks the session
+					// after a handful of failures (see OtpValidationService).
+					middleware.CaptchaRequired(func(c *gin.Context) bool {
+						return dep.SettingProvider().LoginCaptchaEnabled(c)
+					}),
+					middleware.LimitReplay(10, time.Minute),
 					controllers.FromJSON[usersvc.OtpValidationService](usersvc.OtpValidationParameterCtx{}),
 					controllers.UserLogin2FAValidation,
 					controllers.UserIssueToken,
@@ -315,6 +325,8 @@ func initMasterRouter(dep dependency.Dep) *gin.Engine {
 
 			// Prepare login
 			session.GET("prepare",
+				// Unauthenticated account-existence probe; throttle it.
+				middleware.LimitReplay(30, time.Minute),
 				controllers.FromQuery[usersvc.PrepareLoginService](usersvc.PrepareLoginParameterCtx{}),
 				controllers.UserPrepareLogin,
 			)
@@ -874,6 +886,9 @@ func initMasterRouter(dep dependency.Dep) *gin.Engine {
 			)
 			// Get share link info
 			share.GET("info/:id",
+				// Unauthenticated and accepts a share password in the query; a
+				// share password is short, so bound online guessing.
+				middleware.LimitReplay(20, time.Minute),
 				middleware.HashID(hashid.ShareID),
 				controllers.FromQuery[sharesvc.ShareInfoService](sharesvc.ShareInfoParamCtx{}),
 				controllers.GetShare,

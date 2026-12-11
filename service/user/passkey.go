@@ -157,20 +157,22 @@ func (s *FinishPasskeyLoginService) FinishPasskeyLogin(c *gin.Context) (*ent.Use
 	// Reject a decreasing signature counter: the authenticator is required to
 	// increase it on every assertion, so a regression means the assertion was
 	// replayed or the authenticator was cloned. Zero counters are allowed
-	// because some authenticators do not implement one.
-	if stored := usedCredential.Credential; stored != nil && credential.SignCount != 0 && stored.SignCount != 0 &&
-		credential.SignCount <= stored.SignCount {
+	// because some authenticators do not implement one. CloneWarning is set by
+	// the library when it detects the same regression.
+	newCount := credential.Authenticator.SignCount
+	var storedCount uint32
+	if stored := usedCredential.Credential; stored != nil {
+		storedCount = stored.Authenticator.SignCount
+	}
+
+	if credential.Authenticator.CloneWarning ||
+		(newCount != 0 && storedCount != 0 && newCount <= storedCount) {
 		return nil, serializer.NewError(serializer.CodeWebAuthnCredentialError,
 			"Authenticator signature counter did not increase, the credential may be cloned or replayed", nil)
 	}
 
 	// Persist the rotated credential so the counter check above stays meaningful.
 	if err := userClient.UpdatePasskeyCredential(c, loginedUser.ID, usedCredential.CredentialID, credential); err != nil {
-		return nil, serializer.NewError(serializer.CodeDBError, "Failed to update passkey", err)
-	}
-
-	// Update used at
-	if err := userClient.MarkPasskeyUsed(c, loginedUser.ID, usedCredential.CredentialID); err != nil {
 		return nil, serializer.NewError(serializer.CodeDBError, "Failed to update passkey", err)
 	}
 

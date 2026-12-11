@@ -26,9 +26,13 @@ const (
 
 	requestTimeout = 90 * time.Second
 	uploadTimeout  = 0 // 上传分片不设总超时，交由 context 控制
-	taskPollTimes  = 60
-	taskPollDelay  = 500 * time.Millisecond
 	listPageSize   = 100
+
+	// 异步任务（批量移动/删除）的轮询参数：大任务可达数分钟，
+	// 总预算给足，间隔按已等待时长从 300ms 放宽到 3s。
+	taskPollBudget   = 3 * time.Minute
+	taskPollMinDelay = 300 * time.Millisecond
+	taskPollMaxDelay = 3 * time.Second
 
 	// 令牌剩余有效期低于该阈值时记录告警。令牌由 App 签发，
 	// 有效期约 30 天；续期见 authBase 上的 /user/auth/refreshToken。
@@ -286,6 +290,14 @@ func (c *Client) call(ctx context.Context, endpoint, apiVersion string, body any
 		return fmt.Errorf("failed to read response of %s: %w", endpoint, err)
 	}
 
+	// 网关 5xx / 限流 / 请求超时属于瞬时故障，由上层（withTransportRetry）
+	// 决定是否重发；这里只做分类，不改变调用语义。
+	if resp.StatusCode >= http.StatusInternalServerError ||
+		resp.StatusCode == http.StatusTooManyRequests ||
+		resp.StatusCode == http.StatusRequestTimeout {
+		return &transientError{Status: resp.StatusCode, Body: truncateBody(raw)}
+	}
+
 	var env envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return fmt.Errorf("failed to decode response of %s (http %d): %w", endpoint, resp.StatusCode, err)
@@ -304,6 +316,26 @@ func (c *Client) call(ctx context.Context, endpoint, apiVersion string, body any
 	return nil
 }
 
+// callRead 调用只读接口，瞬时故障自动重传。
+//
+// 仅用于查询类接口（列目录、取下载地址、任务状态）。写接口必须用 call：
+// 创建上传会话/目录一旦重发，可能在云端留下重复的占位对象或重名目录。
+func (c *Client) callRead(ctx context.Context, endpoint, apiVersion string, body any, out any) error {
+	return withTransportRetry(ctx, c.l, endpoint, func() error {
+		return c.call(ctx, endpoint, apiVersion, body, out)
+	})
+}
+
+// truncateBody 截断响应体用于错误信息，避免把整页网关页面塞进日志。
+func truncateBody(raw []byte) string {
+	const limit = 256
+	body := strings.TrimSpace(string(raw))
+	if len(body) > limit {
+		return body[:limit] + "..."
+	}
+	return body
+}
+
 // ---------- 目录与查找 ----------
 
 // ListPage 列出指定目录下的一页内容。
@@ -315,7 +347,7 @@ func (c *Client) ListPage(ctx context.Context, parentFileID string, cursor *stri
 		OrderDirection: "ASC",
 	}
 	var data listData
-	if err := c.call(ctx, "/hcy/file/list", "v1", body, &data); err != nil {
+	if err := c.callRead(ctx, "/hcy/file/list", "v1", body, &data); err != nil {
 		return nil, err
 	}
 	return &data, nil
@@ -491,7 +523,54 @@ func (c *Client) CreateFile(ctx context.Context, parentFileID, name string, size
 }
 
 // PutPart 把一段数据上传到预签名地址。
+//
+// 预签名 PUT 对同一分片是覆盖语义，重复写入安全，因此断网/超时后可以重传。
+// 重传前会把可回退的读取器复位到起始位置；无法回退（非 io.Seeker）时不做
+// 重试，避免把截断的数据发给服务端。
 func (c *Client) PutPart(ctx context.Context, uploadURL string, body io.Reader, size int64) error {
+	// 记录起始偏移，用于重传前复位
+	var start int64 = -1
+	if seeker, ok := body.(io.Seeker); ok {
+		if pos, err := seeker.Seek(0, io.SeekCurrent); err == nil {
+			start = pos
+		}
+	}
+
+	var lastErr error
+	for attempt := 0; attempt <= transportRetryTimes; attempt++ {
+		if attempt > 0 {
+			seeker, ok := body.(io.Seeker)
+			if !ok || start < 0 {
+				return lastErr
+			}
+			if _, err := seeker.Seek(start, io.SeekStart); err != nil {
+				return fmt.Errorf("failed to rewind upload body for retry: %w", err)
+			}
+		}
+
+		lastErr = c.putPartOnce(ctx, uploadURL, body, size)
+		if lastErr == nil {
+			return nil
+		}
+		if !isRetryableTransportErr(ctx, lastErr) || attempt == transportRetryTimes {
+			break
+		}
+
+		delay := backoffDelay(attempt+1, transportRetryBase, transportRetryMax)
+		if c.l != nil {
+			c.l.Warning("139: upload part failed (attempt %d/%d), retrying in %s: %s",
+				attempt+1, transportRetryTimes+1, delay, lastErr)
+		}
+		if err := sleepCtx(ctx, delay); err != nil {
+			return lastErr
+		}
+	}
+
+	return lastErr
+}
+
+// putPartOnce 执行一次分片 PUT。
+func (c *Client) putPartOnce(ctx context.Context, uploadURL string, body io.Reader, size int64) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, body)
 	if err != nil {
 		return fmt.Errorf("failed to create upload request: %w", err)
@@ -507,6 +586,12 @@ func (c *Client) PutPart(ctx context.Context, uploadURL string, body io.Reader, 
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		// 对象存储侧的 5xx/限流同样是瞬时故障，交由上层重传
+		if resp.StatusCode >= http.StatusInternalServerError ||
+			resp.StatusCode == http.StatusTooManyRequests ||
+			resp.StatusCode == http.StatusRequestTimeout {
+			return &transientError{Status: resp.StatusCode, Body: truncateBody(respBody)}
+		}
 		return fmt.Errorf("upload part failed with status %d: %s", resp.StatusCode, string(respBody))
 	}
 
@@ -567,7 +652,7 @@ func (c *Client) Upload(ctx context.Context, parentFileID, name string, size int
 func (c *Client) GetDownloadURL(ctx context.Context, fileID, fileName string) (string, error) {
 	body := downloadRequest{FileID: fileID, FileName: fileName}
 	var data downloadData
-	if err := c.call(ctx, "/hcy/file/getDownloadUrl", "v1", body, &data); err != nil {
+	if err := c.callRead(ctx, "/hcy/file/getDownloadUrl", "v1", body, &data); err != nil {
 		return "", err
 	}
 	if data.URL == "" {
@@ -612,14 +697,21 @@ func (c *Client) Trash(ctx context.Context, fileIDs []string) error {
 }
 
 // waitTask 轮询异步任务直到结束。
+//
+// 大批量移动/删除的任务耗时可达数分钟，固定 30 秒会把"云端仍在执行"误判为
+// 失败（此时文件其实已经移动成功）。这里按总预算轮询并逐步放大间隔：
+// 前期 300ms 保持响应性，后期退到 3s 减少请求量，总预算 3 分钟。
 func (c *Client) waitTask(ctx context.Context, taskID string) error {
 	if taskID == "" {
 		return nil
 	}
 
-	for i := 0; i < taskPollTimes; i++ {
+	start := time.Now()
+	deadline := start.Add(taskPollBudget)
+
+	for {
 		var data taskData
-		if err := c.call(ctx, "/hcy/task/get", "v1", taskRequest{TaskID: taskID}, &data); err != nil {
+		if err := c.callRead(ctx, "/hcy/task/get", "v1", taskRequest{TaskID: taskID}, &data); err != nil {
 			return err
 		}
 
@@ -634,14 +726,25 @@ func (c *Client) waitTask(ctx context.Context, taskID string) error {
 			return fmt.Errorf("139 task %s failed: %s", taskID, msg)
 		}
 
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("timed out waiting for 139 task %s", taskID)
+		}
+
+		// 按已等待时长放宽轮询间隔：小任务保持灵敏，长任务降低请求频率
+		delay := taskPollMinDelay
+		switch elapsed := time.Since(start); {
+		case elapsed > 30*time.Second:
+			delay = taskPollMaxDelay
+		case elapsed > 10*time.Second:
+			delay = time.Second
+		}
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(taskPollDelay):
+		case <-time.After(delay):
 		}
 	}
-
-	return fmt.Errorf("timed out waiting for 139 task %s", taskID)
 }
 
 // DownloadTo 把文件内容写入 dst，用于缩略图等本地处理场景。

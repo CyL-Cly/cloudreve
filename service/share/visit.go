@@ -2,6 +2,7 @@ package share
 
 import (
 	"context"
+	"crypto/subtle"
 	"strings"
 
 	"github.com/cloudreve/Cloudreve/v4/application/dependency"
@@ -81,8 +82,11 @@ func (s *ShareInfoService) Get(c *gin.Context) (*explorer.Share, error) {
 	}
 
 	unlocked := true
-	// Share requires password
-	if share.Password != "" && s.Password != share.Password && share.Edges.User.ID != u.ID {
+	// Share requires password. Compare in constant time: the comparison result
+	// is observable by an unauthenticated caller, and a byte-wise early exit
+	// would leak the password prefix to a timing attacker.
+	if share.Password != "" && share.Edges.User.ID != u.ID &&
+		subtle.ConstantTimeCompare([]byte(share.Password), []byte(s.Password)) != 1 {
 		unlocked = false
 	}
 

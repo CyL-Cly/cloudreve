@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -131,11 +132,38 @@ func InitializeHandling(dep dependency.Dep) gin.HandlerFunc {
 func InitializeHandlingSlave() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := context.WithValue(c.Request.Context(), cluster.MasterSiteIDCtx{}, c.GetHeader(request.SiteIDHeader))
-		ctx = context.WithValue(ctx, cluster.MasterSiteUrlCtx{}, c.GetHeader(request.SiteURLHeader))
+		// DEFENSE IN DEPTH: X-Cr-Site-Url is part of the signed header set, so a
+		// caller without the slave secret cannot forge it. It still should not be
+		// able to redirect the slave's outbound credential requests to an
+		// arbitrary scheme/target, so only well-formed absolute HTTP(S) URLs are
+		// accepted; anything else is treated as absent.
+		ctx = context.WithValue(ctx, cluster.MasterSiteUrlCtx{}, sanitizeSiteURL(c.GetHeader(request.SiteURLHeader)))
 		ctx = context.WithValue(ctx, cluster.MasterSiteVersionCtx{}, c.GetHeader(request.SiteVersionHeader))
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	}
+}
+
+// sanitizeSiteURL validates that a master-advertised site URL is an absolute
+// HTTP(S) URL with a host and no embedded credentials, returning "" otherwise.
+func sanitizeSiteURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return ""
+	}
+	if parsed.User != nil {
+		return ""
+	}
+
+	return raw
 }
 
 // Logging logs incoming request info
@@ -149,9 +177,11 @@ func Logging() gin.HandlerFunc {
 		// Process request
 		c.Next()
 
-		if raw != "" {
-			path = path + "?" + raw
-		}
+		// SECURITY: the access log is global and ships off-host in most
+		// deployments. Credentials carried in the URL (sign signatures, share
+		// passwords, activation/reset codes, SSO tickets) must be redacted
+		// before they reach it.
+		path = RedactRequestPath(path, raw)
 
 		l := logging.FromContext(c)
 		logging.Request(l, true, c.Writer.Status(), c.Request.Method, c.ClientIP(), path,

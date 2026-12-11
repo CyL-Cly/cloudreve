@@ -22,6 +22,14 @@ import (
 // LoginParameterCtx define key fore UserLoginService
 type LoginParameterCtx struct{}
 
+const (
+	// twoFaSessionTTL is the lifetime of a pending 2FA session, in seconds.
+	twoFaSessionTTL = 600
+	// maxTwoFaAttempts is the number of incorrect TOTP codes tolerated per
+	// session before the session is discarded.
+	maxTwoFaAttempts = 5
+)
+
 // UserLoginService 管理用户登录的服务
 type UserLoginService struct {
 	UserName string `form:"email" json:"email" binding:"required,email"`
@@ -85,15 +93,21 @@ func (service *UserResetEmailService) Reset(c *gin.Context) error {
 
 	u, err := userClient.GetByEmail(c, service.UserName)
 	if err != nil {
-		return serializer.NewError(serializer.CodeUserNotFound, "User not found", err)
+		// SECURITY: do not confirm whether the address is registered. Behave
+		// exactly like the success path from the caller's point of view.
+		dep.Logger().Info("Password reset requested for an unknown or unusable account, ignoring.")
+		return nil
 	}
 
 	if u.Status == user.StatusManualBanned || u.Status == user.StatusSysBanned {
-		return serializer.NewError(serializer.CodeUserBaned, "This user is banned", nil)
+		// Same neutral response as above; the operator still sees it in the log.
+		dep.Logger().Info("Password reset requested for a banned account %q, ignoring.", u.Email)
+		return nil
 	}
 
 	if u.Status == user.StatusInactive {
-		return serializer.NewError(serializer.CodeUserNotActivated, "This user is not activated", nil)
+		dep.Logger().Info("Password reset requested for an inactive account %q, ignoring.", u.Email)
+		return nil
 	}
 
 	secret := util.RandStringRunesCrypto(32)
@@ -145,7 +159,7 @@ func (service *UserLoginService) Login(c *gin.Context) (*ent.User, string, error
 
 	if expectedUser.TwoFactorSecret != "" {
 		twoFaSessionID := uuid.Must(uuid.NewV4())
-		dep.KV().Set(fmt.Sprintf("user_2fa_%s", twoFaSessionID), expectedUser.ID, 600)
+		dep.KV().Set(fmt.Sprintf("user_2fa_%s", twoFaSessionID), expectedUser.ID, twoFaSessionTTL)
 		return expectedUser, twoFaSessionID.String(), nil
 	}
 
@@ -220,12 +234,35 @@ func (service *OtpValidationService) Verify2FA(c *gin.Context) (*ent.User, error
 	dep := dependency.FromContext(c)
 	kv := dep.KV()
 
-	sessionRaw, ok := kv.Get(fmt.Sprintf("user_2fa_%s", service.SessionID))
+	sessionKey := fmt.Sprintf("user_2fa_%s", service.SessionID)
+	sessionRaw, ok := kv.Get(sessionKey)
 	if !ok {
 		return nil, serializer.NewError(serializer.CodeNotFound, "Session not found", nil)
 	}
 
-	uid := sessionRaw.(int)
+	// SECURITY: a TOTP code is 6 digits and the session lives for 600s, so an
+	// unbounded number of attempts is a practical brute-force oracle. Count
+	// failures per session and burn the session once the budget is spent: the
+	// user then has to restart the login, which is cheap for them and fatal for
+	// an attacker.
+	attempts := 0
+	attemptKey := fmt.Sprintf("user_2fa_attempts_%s", service.SessionID)
+	if raw, ok := kv.Get(attemptKey); ok {
+		if v, ok := raw.(int); ok {
+			attempts = v
+		}
+	}
+	if attempts >= maxTwoFaAttempts {
+		kv.Delete("user_2fa_", service.SessionID)
+		kv.Delete("user_2fa_attempts_", service.SessionID)
+		return nil, serializer.NewError(serializer.CodeSessionLocked,
+			"Too many incorrect verification codes, please sign in again", nil)
+	}
+
+	uid, ok := sessionRaw.(int)
+	if !ok {
+		return nil, serializer.NewError(serializer.CodeNotFound, "Session not found", nil)
+	}
 	ctx := context.WithValue(c, inventory.LoadUserGroup{}, true)
 	expectedUser, err := dep.UserClient().GetByID(ctx, uid)
 	if err != nil {
@@ -234,12 +271,16 @@ func (service *OtpValidationService) Verify2FA(c *gin.Context) (*ent.User, error
 
 	if expectedUser.TwoFactorSecret != "" {
 		if !totp.Validate(service.OTP, expectedUser.TwoFactorSecret) {
-			err := serializer.NewError(serializer.Code2FACodeErr, "Incorrect 2FA code", nil)
-			return nil, err
+			// Record the failure and keep the session alive until the budget is
+			// spent; the counter shares the session TTL.
+			attempts++
+			kv.Set(attemptKey, attempts, twoFaSessionTTL)
+			return nil, serializer.NewError(serializer.Code2FACodeErr, "Incorrect 2FA code", nil)
 		}
 	}
 
 	kv.Delete("user_2fa_", service.SessionID)
+	kv.Delete("user_2fa_attempts_", service.SessionID)
 	return expectedUser, nil
 }
 
@@ -255,7 +296,15 @@ func (service *PrepareLoginService) Prepare(c *gin.Context) (*PrepareLoginRespon
 	ctx := context.WithValue(c, inventory.LoadUserPasskey{}, true)
 	expectedUser, err := dep.UserClient().GetByEmail(ctx, service.Email)
 	if err != nil {
-		return nil, serializer.NewError(serializer.CodeNotFound, "User not found", err)
+		// SECURITY: this endpoint is unauthenticated and would otherwise confirm
+		// whether an address is registered. Answer with the neutral "password
+		// only" shape so an unknown email is indistinguishable from a known one
+		// without passkeys. The subsequent login attempt still fails properly for
+		// an unknown account.
+		return &PrepareLoginResponse{
+			WebAuthnEnabled: false,
+			PasswordEnabled: true,
+		}, nil
 	}
 
 	return &PrepareLoginResponse{

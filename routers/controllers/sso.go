@@ -36,9 +36,15 @@ func SsoCallback(c *gin.Context) {
 		return
 	}
 
-	query := url.Values{"ticket": {res.Ticket}}
+	// SECURITY: the ticket is a bearer credential with a 180s TTL. Delivering it
+	// in the Location query would leak it into browser history, the Referer
+	// header of any sub-resource on the landing page, and reverse proxy / APM
+	// access logs. Hand it over via a short-lived HttpOnly cookie instead.
+	ssosvc.SetTicketCookie(c, res.Ticket)
+
+	var query url.Values
 	if res.Redirect != "" {
-		query.Set("redirect", res.Redirect)
+		query = url.Values{"redirect": {res.Redirect}}
 	}
 
 	c.Redirect(http.StatusFound, ssosvc.FrontendURL(c, ssoFrontendPath, query))
@@ -50,7 +56,13 @@ func SsoCallback(c *gin.Context) {
 // mirroring the builtin password login flow.
 func SsoExchange(c *gin.Context) {
 	service := ParametersFromContext[*ssosvc.ExchangeService](c, ssosvc.ExchangeParamCtx{})
+	if service.Ticket == "" {
+		service.Ticket = ssosvc.ReadTicketCookie(c)
+	}
+
 	twoFaSession, res, err := service.Exchange(c)
+	// The ticket is single-use: drop the cookie whatever the outcome.
+	ssosvc.ClearTicketCookie(c)
 	if err != nil {
 		c.JSON(200, serializer.Err(c, err))
 		c.Abort()
@@ -66,19 +78,31 @@ func SsoExchange(c *gin.Context) {
 	c.JSON(200, serializer.Response{Data: res})
 }
 
-// ssoErrorRedirect sends the browser back to the login page with an error message.
+// ssoErrorRedirect sends the browser back to the login page with a generic
+// error code. IdP-supplied error descriptions and raw errors are never echoed
+// into the redirect URL: they are attacker controlled and would be rendered on
+// the site's own domain, and they leak internal detail to unauthenticated
+// callers.
 func ssoErrorRedirect(c *gin.Context, err error) {
-	msg := "SSO login failed"
+	code := "sso_failed"
 	var appErr serializer.AppError
 	if errors.As(err, &appErr) {
-		msg = appErr.Msg
-		if appErr.RawError != nil {
-			msg = msg + ": " + appErr.RawError.Error()
+		switch appErr.Code {
+		case serializer.CodeCredentialInvalid:
+			code = "sso_credential_invalid"
+		case serializer.CodeNoPermissionErr:
+			code = "sso_not_bound"
+		case serializer.CodeEmailExisted:
+			code = "sso_email_conflict"
+		case serializer.CodeUserBaned:
+			code = "sso_user_banned"
+		case serializer.CodeUserNotActivated:
+			code = "sso_user_not_activated"
+		case serializer.CodeNotFound:
+			code = "sso_disabled"
 		}
-	} else if err != nil {
-		msg = err.Error()
 	}
 
-	c.Redirect(http.StatusFound, ssosvc.FrontendURL(c, ssoFrontendPath, url.Values{"error": {msg}}))
+	c.Redirect(http.StatusFound, ssosvc.FrontendURL(c, ssoFrontendPath, url.Values{"error": {code}}))
 	c.Abort()
 }

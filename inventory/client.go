@@ -77,15 +77,24 @@ func NewRawEntClient(l logging.Logger, config conf.ConfigProvider) (*ent.Client,
 			l.Info("Connect to SQLite database %q.", dbFile)
 			client, err = sql.Open("sqlite3", util.RelativePath(dbConfig.DBFile))
 		case conf.PostgresDB:
-			l.Info("Connect to Postgres database %q.", dbConfig.Host)
-			client, err = sql.Open("postgres", fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%d sslmode=disable",
+			sslMode, err := resolvePostgresSSLMode(dbConfig.SSLMode)
+			if err != nil {
+				return nil, err
+			}
+			l.Info("Connect to Postgres database %q (sslmode=%s).", dbConfig.Host, sslMode.name)
+			client, err = sql.Open("postgres", fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%d sslmode=%s",
 				dbConfig.Host,
 				dbConfig.User,
 				dbConfig.Password,
 				dbConfig.Name,
-				dbConfig.Port))
+				dbConfig.Port,
+				sslMode.name))
 		case conf.MySqlDB, conf.MsSqlDB:
-			l.Info("Connect to MySQL/SQLServer database %q.", dbConfig.Host)
+			tlsParam, tlsInfo, err := resolveMySQLTLS(dbConfig.SSLMode)
+			if err != nil {
+				return nil, err
+			}
+			l.Info("Connect to MySQL/SQLServer database %q (tls=%s).", dbConfig.Host, tlsInfo)
 			var host string
 			if dbConfig.UnixSocket {
 				host = fmt.Sprintf("unix(%s)",
@@ -96,12 +105,13 @@ func NewRawEntClient(l logging.Logger, config conf.ConfigProvider) (*ent.Client,
 					dbConfig.Port)
 			}
 
-			client, err = sql.Open(string(confDBType), fmt.Sprintf("%s:%s@%s/%s?charset=%s&parseTime=True&loc=Local",
+			client, err = sql.Open(string(confDBType), fmt.Sprintf("%s:%s@%s/%s?charset=%s&parseTime=True&loc=Local&tls=%s",
 				dbConfig.User,
 				dbConfig.Password,
 				host,
 				dbConfig.Name,
-				dbConfig.Charset))
+				dbConfig.Charset,
+				tlsParam))
 		default:
 			return nil, fmt.Errorf("unsupported database type %q", confDBType)
 		}

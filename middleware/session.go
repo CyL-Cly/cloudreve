@@ -33,16 +33,28 @@ func Session(dep dependency.Dep) gin.HandlerFunc {
 		sameSiteMode = http.SameSiteLaxMode
 	}
 
-	// Also set Secure: true if using SSL, you should though
+	// SECURITY: mark the session cookie Secure whenever the deployment is served
+	// over HTTPS, independently of the [CORS] Section. A 60 day session cookie
+	// sent over plaintext HTTP can be stripped by any network attacker. The
+	// explicit [CORS] Secure flag still wins when it is set.
+	secure := conf.CORSConfig.Secure || systemServesTLS(dep.ConfigProvider())
+
 	Store.Options(sessions.Options{
 		HttpOnly: true,
 		MaxAge:   60 * 86400,
 		Path:     "/",
 		SameSite: sameSiteMode,
-		Secure:   conf.CORSConfig.Secure,
+		Secure:   secure,
 	})
 
 	return sessions.Sessions(SessionName, Store)
+}
+
+// systemServesTLS reports whether the instance terminates TLS itself, in which
+// case the session cookie must be marked Secure.
+func systemServesTLS(cfg conf.ConfigProvider) bool {
+	ssl := cfg.SSL()
+	return ssl != nil && ssl.CertPath != "" && ssl.KeyPath != ""
 }
 
 // CSRFInit 初始化CSRF标记

@@ -38,7 +38,10 @@ func BuildDavAccount(account *ent.DavAccount, hasher hashid.Encoder) DavAccount 
 		CreatedAt: account.CreatedAt,
 		Name:      account.Name,
 		Uri:       account.URI,
-		Password:  account.Password,
-		Options:   account.Options,
+		// SECURITY: the stored value is an argon2id hash and must never leak to
+		// the client. Callers that have just created or rotated the credential
+		// fill this field with the plaintext they generated, once.
+		Password: "",
+		Options:  account.Options,
 	}
 }

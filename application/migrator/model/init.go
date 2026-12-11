@@ -7,6 +7,7 @@ import (
 	"github.com/jinzhu/gorm"
 
 	"github.com/cloudreve/Cloudreve/v4/application/migrator/conf"
+	"github.com/cloudreve/Cloudreve/v4/inventory"
 	"github.com/cloudreve/Cloudreve/v4/pkg/util"
 	_ "github.com/jinzhu/gorm/dialects/mssql"
 	_ "github.com/jinzhu/gorm/dialects/mysql"
@@ -39,13 +40,26 @@ func Init() error {
 		// 未指定数据库或者明确指定为 sqlite 时，使用 SQLite 数据库
 		db, err = gorm.Open("sqlite3", util.RelativePath(conf.DatabaseConfig.DBFile))
 	case "postgres":
-		db, err = gorm.Open(confDBType, fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%d sslmode=disable",
+		// Honor [Database] SSLMode here as well: the migrator connects with a
+		// second driver and previously hardcoded sslmode=disable.
+		sslMode, sslErr := inventory.ResolvePostgresSSLMode(conf.DatabaseConfig.SSLMode)
+		if sslErr != nil {
+			return sslErr
+		}
+
+		db, err = gorm.Open(confDBType, fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%d sslmode=%s",
 			conf.DatabaseConfig.Host,
 			conf.DatabaseConfig.User,
 			conf.DatabaseConfig.Password,
 			conf.DatabaseConfig.Name,
-			conf.DatabaseConfig.Port))
+			conf.DatabaseConfig.Port,
+			sslMode))
 	case "mysql", "mssql":
+		tlsParam, _, tlsErr := inventory.ResolveMySQLTLS(conf.DatabaseConfig.SSLMode)
+		if tlsErr != nil {
+			return tlsErr
+		}
+
 		var host string
 		if conf.DatabaseConfig.UnixSocket {
 			host = fmt.Sprintf("unix(%s)",
@@ -56,12 +70,13 @@ func Init() error {
 				conf.DatabaseConfig.Port)
 		}
 
-		db, err = gorm.Open(confDBType, fmt.Sprintf("%s:%s@%s/%s?charset=%s&parseTime=True&loc=Local",
+		db, err = gorm.Open(confDBType, fmt.Sprintf("%s:%s@%s/%s?charset=%s&parseTime=True&loc=Local&tls=%s",
 			conf.DatabaseConfig.User,
 			conf.DatabaseConfig.Password,
 			host,
 			conf.DatabaseConfig.Name,
-			conf.DatabaseConfig.Charset))
+			conf.DatabaseConfig.Charset,
+			tlsParam))
 	default:
 		return fmt.Errorf("unsupported database type %q", confDBType)
 	}

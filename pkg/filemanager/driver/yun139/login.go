@@ -254,7 +254,10 @@ func SMSLogin(ctx context.Context, phone, code string) (*LoginResult, error) {
 func parseLoginPayload(plain []byte) (*LoginResult, error) {
 	var info map[string]any
 	if err := json.Unmarshal(plain, &info); err != nil {
-		return nil, fmt.Errorf("failed to decode login payload: %w (raw: %s)", err, truncate(string(plain), 400))
+		// SECURITY: the decrypted payload contains the auth token. Never echo it
+		// (or any part of it) into an error string, which is surfaced to the
+		// admin UI and logs.
+		return nil, fmt.Errorf("failed to decode login payload: %w (payload redacted, %d bytes)", err, len(plain))
 	}
 
 	result := &LoginResult{
@@ -262,7 +265,9 @@ func parseLoginPayload(plain []byte) (*LoginResult, error) {
 		UserDomainID: pickString(info, "userDomainId", "userDomainID", "domainId", "uni"),
 		Account:      pickString(info, "account", "phoneNumber", "msisdn", "userAccount"),
 		AuthToken:    pickString(info, "authToken"),
-		Raw:          string(plain),
+		// SECURITY: Raw holds the full decrypted payload including the auth
+		// token. It stays in memory for diagnostics only and is never serialized.
+		Raw: string(plain),
 	}
 
 	if result.Token == "" {

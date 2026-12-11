@@ -128,9 +128,30 @@ func (store *RedisStore) Get(key string) (any, bool) {
 
 }
 
-// Gets 批量取值
-func (store *RedisStore) Gets(keys []string, prefix string) (map[string]any, []string) {
+// Take atomically fetches and deletes a value using GETDEL (Redis >= 6.2), so a
+// one-time credential cannot be redeemed twice by concurrent callers.
+func (store *RedisStore) Take(key string) (any, bool) {
 	rc := store.pool.Get()
+	defer rc.Close()
+	if rc.Err() != nil {
+		return nil, false
+	}
+
+	v, err := redis.Bytes(rc.Do("GETDEL", key))
+	if err != nil || v == nil {
+		return nil, false
+	}
+
+	finalValue, err := deserializer(v)
+	if err != nil {
+		return nil, false
+	}
+
+	return finalValue, true
+}
+
+// Gets 批量取值
+func (store *RedisStore) Gets(keys []string, prefix string) (map[string]any, []string) {	rc := store.pool.Get()
 	defer rc.Close()
 	if rc.Err() != nil {
 		return nil, keys

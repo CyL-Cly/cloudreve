@@ -36,9 +36,11 @@ var (
 		},
 		Indexes: []*schema.Index{
 			{
-				Name:    "davaccount_owner_id_password",
-				Unique:  true,
-				Columns: []*schema.Column{DavAccountsColumns[9], DavAccountsColumns[6]},
+				// Passwords are stored as salted argon2id hashes, so a unique
+				// index on the password column no longer deduplicates anything.
+				Name:    "davaccount_owner_id",
+				Unique:  false,
+				Columns: []*schema.Column{DavAccountsColumns[9]},
 			},
 		},
 	}
@@ -499,6 +501,16 @@ var (
 				Columns:    []*schema.Column{UsersColumns[13]},
 				RefColumns: []*schema.Column{GroupsColumns[0]},
 				OnDelete:   schema.NoAction,
+			},
+		},
+		Indexes: []*schema.Index{
+			{
+				// One IdP subject must map to at most one local account. NULL
+				// (unbound) rows are not deduplicated by a unique index, which is
+				// exactly the semantics we need.
+				Name:    "user_sso_sub",
+				Unique:  true,
+				Columns: []*schema.Column{UsersColumns[11]},
 			},
 		},
 	}

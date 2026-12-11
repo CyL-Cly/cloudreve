@@ -97,6 +97,15 @@ func (f *DBFS) PrepareUpload(ctx context.Context, req *fs.UploadRequest, opts ..
 		fileExisted = true
 	}
 
+	// An interrupted upload leaves a placeholder that still occupies the name
+	// (size 0, upload session not cleared). Treat a retry of the same new file
+	// as a replacement of that placeholder instead of "object already exists".
+	reusePlaceholder := false
+	if fileExisted && req.Props.EntityType == nil && ancestor.Type() == types.FileTypeFile && isUnfinishedPlaceholder(ancestor) {
+		fileExisted = false
+		reusePlaceholder = true
+	}
+
 	// If file already exist, and update operation is suspended or existing file is not a file
 	if fileExisted && (req.Props.EntityType == nil || ancestor.Type() != types.FileTypeFile) {
 		return nil, fs.ErrFileExisted
@@ -162,7 +171,7 @@ func (f *DBFS) PrepareUpload(ctx context.Context, req *fs.UploadRequest, opts ..
 		return nil, err
 	}
 
-	// Generate save path by storage policy
+	// Generate save path by storage policy.
 	isThumbnailAndPolicyNotAvailable := policy.ID != ancestor.Model.StoragePolicyFiles &&
 		(req.Props.EntityType != nil && *req.Props.EntityType == types.EntityTypeThumbnail) &&
 		req.ImportFrom == nil
@@ -193,7 +202,7 @@ func (f *DBFS) PrepareUpload(ctx context.Context, req *fs.UploadRequest, opts ..
 		return nil, serializer.NewError(serializer.CodeDBError, "Failed to reserve storage capacity", err)
 	}
 
-	if fileExisted {
+	if fileExisted || reusePlaceholder {
 		entityType := types.EntityTypeVersion
 		if req.Props.EntityType != nil {
 			entityType = *req.Props.EntityType
@@ -263,8 +272,10 @@ func (f *DBFS) PrepareUpload(ctx context.Context, req *fs.UploadRequest, opts ..
 			ClientChunkSize: req.Props.ClientChunkSize,
 			PartHashes:      req.Props.PartHashes,
 		},
-		FileID:         fileId,
-		NewFileCreated: !fileExisted,
+		FileID: fileId,
+		// A reused placeholder already occupies the name, so a failed upload must
+		// drop the new entity instead of deleting the file outright.
+		NewFileCreated: !fileExisted && !reusePlaceholder,
 		Importing:      req.ImportFrom != nil,
 		EntityID:       entityId,
 		UID:            f.user.ID,
@@ -471,4 +482,24 @@ func (f *DBFS) CancelUploadSession(ctx context.Context, path *fs.URI, sessionID 
 	}
 
 	return nil, nil, nil
+}
+
+// isUnfinishedPlaceholder reports whether a same-named file is only an
+// interrupted upload. Such a file has no committed version (primary entity
+// unset, listed size 0) and every attached entity still belongs to an upload
+// session. A finished 0-byte file has its session cleared and is not reused.
+func isUnfinishedPlaceholder(file *File) bool {
+	if file == nil || file.Model == nil || file.PrimaryEntityID() != 0 || file.Size() != 0 {
+		return false
+	}
+	entities := file.Entities()
+	if len(entities) == 0 {
+		return false
+	}
+	for _, e := range entities {
+		if e.UploadSessionID() == nil {
+			return false
+		}
+	}
+	return true
 }

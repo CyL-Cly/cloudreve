@@ -313,12 +313,39 @@ func (l *manager) CreateOrUpdateShare(ctx context.Context, path *fs.URI, args *C
 		}
 	}
 
-	password := ""
+	// Resolve the password to store.
+	//
+	// The password used to be applied only when a share was first created, so
+	// editing an existing share could not add, rotate or remove protection: the
+	// user believed a link was private while it stayed public, and a leaked
+	// password could only be revoked by deleting the share. Compute an explicit
+	// decision here and let inventory.Upsert apply it.
+	var (
+		password       string
+		updatePassword bool
+	)
 	if args.IsPrivate {
-		password = args.Password
-		if strings.TrimSpace(password) == "" {
-			password = util.RandString(8, util.RandomLowerCases)
+		password = strings.TrimSpace(args.Password)
+		switch {
+		case password != "":
+			// Caller supplied a password: set or rotate it.
+			updatePassword = true
+		case existed == nil:
+			// New private share without a password: generate one.
+			password = util.MustRandStringCrypto(8, util.RandomLowerCases)
+			updatePassword = true
+		case existed.Password == "":
+			// Turning an existing public share private without a password:
+			// generate one instead of leaving it public.
+			password = util.MustRandStringCrypto(8, util.RandomLowerCases)
+			updatePassword = true
+		default:
+			// Editing other share options: keep the stored password.
+			updatePassword = false
 		}
+	} else {
+		// Public share: drop any stored password.
+		updatePassword = existed != nil && existed.Password != ""
 	}
 
 	props := &types.ShareProps{
@@ -330,6 +357,7 @@ func (l *manager) CreateOrUpdateShare(ctx context.Context, path *fs.URI, args *C
 		OwnerID:         file.OwnerID(),
 		FileID:          file.ID(),
 		Password:        password,
+		UpdatePassword:  updatePassword,
 		Expires:         args.Expire,
 		RemainDownloads: args.RemainDownloads,
 		Existed:         existed,

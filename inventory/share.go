@@ -60,8 +60,13 @@ type (
 	}
 
 	CreateShareParams struct {
-		Existed         *ent.Share
-		Password        string
+		Existed  *ent.Share
+		Password string
+		// UpdatePassword applies the Password field on an existing share. When
+		// true an empty Password clears the protection (the share becomes
+		// public), a non-empty one rotates it. When false the stored password is
+		// left untouched.
+		UpdatePassword  bool
 		RemainDownloads int
 		Expires         *time.Time
 		OwnerID         int
@@ -125,6 +130,18 @@ func (c *shareClient) Upsert(ctx context.Context, params *CreateShareParams) (*e
 			createQuery.SetNillableExpires(params.Expires)
 		} else {
 			createQuery.ClearExpires()
+		}
+
+		// SECURITY: the password must be updatable, otherwise a user who "adds"
+		// a password to an existing public share ends up with an unprotected
+		// share, and a leaked password can never be rotated without deleting
+		// the link. Only touch the column when the caller explicitly decided to.
+		if params.UpdatePassword {
+			if params.Password != "" {
+				createQuery.SetPassword(params.Password)
+			} else {
+				createQuery.ClearPassword()
+			}
 		}
 
 		if params.Props != nil {

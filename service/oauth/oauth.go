@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"strings"
 	"time"
@@ -146,9 +147,13 @@ func (s *ExchangeTokenService) Exchange(c *gin.Context) (*TokenResponse, error) 
 	userClient := dep.UserClient()
 	tokenAuth := dep.TokenAuth()
 
-	// 1. Retrieve and validate authorization code from KV
+	// 1. Retrieve and validate authorization code from KV.
+	//
+	// SECURITY: Take() performs an atomic GETDEL, so two concurrent exchanges of
+	// the same code cannot both succeed (the previous Get + Delete pair was racy
+	// and silently ignored the delete error).
 	codeKey := authCodeKey(s.Code)
-	authCodeRaw, ok := kv.Get(codeKey)
+	authCodeRaw, ok := kv.Take(codeKey)
 	if !ok {
 		return nil, serializer.NewError(serializer.CodeCredentialInvalid, "Invalid or expired authorization code", nil)
 	}
@@ -157,9 +162,6 @@ func (s *ExchangeTokenService) Exchange(c *gin.Context) (*TokenResponse, error) 
 	if !ok {
 		return nil, serializer.NewError(serializer.CodeCredentialInvalid, "Invalid authorization code", nil)
 	}
-
-	// Delete the code immediately to prevent replay attacks
-	_ = kv.Delete("", codeKey)
 
 	// 2. Validate client_id matches the one in authorization code
 	if authCode.ClientID != s.ClientID {
@@ -174,7 +176,8 @@ func (s *ExchangeTokenService) Exchange(c *gin.Context) (*TokenResponse, error) 
 	if authCode.CodeChallenge != "" || s.CodeVerifier != "" {
 		verifierHash := sha256.Sum256([]byte(s.CodeVerifier))
 		expectedChallenge := base64.RawURLEncoding.EncodeToString(verifierHash[:])
-		if expectedChallenge != authCode.CodeChallenge {
+		// Constant time: the challenge is a secret-derived value.
+		if subtle.ConstantTimeCompare([]byte(expectedChallenge), []byte(authCode.CodeChallenge)) != 1 {
 			return nil, serializer.NewError(serializer.CodeCredentialInvalid, "Invalid code verifier", nil)
 		}
 	}
@@ -185,7 +188,7 @@ func (s *ExchangeTokenService) Exchange(c *gin.Context) (*TokenResponse, error) 
 		return nil, serializer.NewError(serializer.CodeNotFound, "App not found", err)
 	}
 
-	if app.Secret != s.ClientSecret {
+	if subtle.ConstantTimeCompare([]byte(app.Secret), []byte(s.ClientSecret)) != 1 {
 		return nil, serializer.NewError(serializer.CodeCredentialInvalid, "Invalid client secret", nil)
 	}
 

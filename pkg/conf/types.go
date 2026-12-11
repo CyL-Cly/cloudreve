@@ -115,12 +115,15 @@ type Cors struct {
 
 // RedisConfig Redis服务器配置
 var RedisConfig = &Redis{
-	Network:       "tcp",
-	Server:        "",
-	Password:      "",
-	DB:            "0",
-	UseTLS:        false,
-	TLSSkipVerify: true,
+	Network:  "tcp",
+	Server:   "",
+	Password: "",
+	DB:       "0",
+	UseTLS:   false,
+	// SECURITY: verify the Redis server certificate by default. Disabling it
+	// silently turns TLS into an unauthenticated, MITM-able channel that still
+	// looks encrypted in the config.
+	TLSSkipVerify: false,
 }
 
 // DatabaseConfig 数据库配置

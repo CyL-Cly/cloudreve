@@ -42,8 +42,12 @@ func (DavAccount) Edges() []ent.Edge {
 // Indexes of the DavAccount.
 func (DavAccount) Indexes() []ent.Index {
 	return []ent.Index{
-		index.Fields("owner_id", "password").
-			Unique(),
+		// Accounts are looked up per owner. The previous unique index on
+		// (owner_id, password) only existed to stop two accounts from sharing the
+		// same plaintext credential; passwords are now stored as salted argon2id
+		// hashes, so that constraint is meaningless (every hash differs) and the
+		// column can no longer serve as a lookup path.
+		index.Fields("owner_id"),
 	}
 }
 

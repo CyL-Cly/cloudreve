@@ -50,13 +50,49 @@ func RandStringRunesCrypto(n int) string {
 	return string(b)
 }
 
-// RandString returns random string in given length and variant
+// RandString returns random string in given length and variant.
+//
+// Deprecated: uses math/rand, which is predictable from its output and must not
+// be used for anything security relevant. Use RandStringCrypto instead.
 func RandString(n int, variant []rune) string {
 	b := make([]rune, n)
 	for i := range b {
 		b[i] = variant[rand.Intn(len(variant))]
 	}
 	return string(b)
+}
+
+// RandStringCrypto returns a cryptographically secure random string of the given
+// length drawn from variant. It is the only generator allowed for credentials,
+// share passwords and any other value an attacker could profit from guessing.
+func RandStringCrypto(n int, variant []rune) (string, error) {
+	if len(variant) == 0 {
+		return "", fmt.Errorf("variant must not be empty")
+	}
+
+	max := big.NewInt(int64(len(variant)))
+	b := make([]rune, n)
+	for i := range b {
+		num, err := cryptoRand.Int(cryptoRand.Reader, max)
+		if err != nil {
+			return "", fmt.Errorf("failed to read random bytes: %w", err)
+		}
+		b[i] = variant[num.Int64()]
+	}
+
+	return string(b), nil
+}
+
+// MustRandStringCrypto is RandStringCrypto that panics on entropy failure, for
+// call sites that cannot reasonably recover (a failing CSPRNG means the process
+// cannot produce safe credentials at all).
+func MustRandStringCrypto(n int, variant []rune) string {
+	s, err := RandStringCrypto(n, variant)
+	if err != nil {
+		panic(err)
+	}
+
+	return s
 }
 
 // ContainsUint 返回list中是否包含
@@ -123,9 +159,11 @@ func ReplaceMagicVar(rawString string, fsSeparator string, pathAvailable bool, b
 	return re.ReplaceAllStringFunc(rawString, func(match string) string {
 		switch match {
 		case "{randomkey16}":
-			return RandStringRunes(16)
+			// Object storage keys end up as guessable URLs if the generator is
+			// predictable, so use the CSPRNG here too.
+			return MustRandStringCrypto(16, RandomVariantAll)
 		case "{randomkey8}":
-			return RandStringRunes(8)
+			return MustRandStringCrypto(8, RandomVariantAll)
 		case "{timestamp}":
 			return strconv.FormatInt(timeConst.Unix(), 10)
 		case "{timestamp_nano}":
