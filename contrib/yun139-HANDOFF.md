@@ -36,7 +36,9 @@
 | `pkg/filemanager/driver/yun139/login.go` | **新增** 登录：`SendSMSCode`(含滑块自动求解) / `SMSLogin` / `SliderCaptcha` / `DecryptLoginPayload` / `DetectChannel` |
 | `pkg/filemanager/driver/yun139/qrlogin.go` | **新增** 扫码登录：`StartQRLogin` / `PollQRLogin`（端到端未验证） |
 | `pkg/filemanager/driver/yun139/driver.go` | **新增** `driver.Handler` 实现 + **`RefreshStoredTokens()` 批量续期并回写** + **`ensureFreshToken()` 驱动入口同步续期**（见 §4.4） |
-| `pkg/filemanager/driver/yun139/*_test.go` | **新增** 10 组测试（含真机集成、真机续期、登录/解密） |
+| `pkg/filemanager/driver/yun139/retry.go` | **新增** 传输层重试与本地文件占用等待：`withTransportRetry()` / `isFileOccupiedErr()` / `openFileWithOccupiedRetry()`（见 §4.6） |
+| `pkg/filemanager/driver/yun139/operations_test.go` | **新增** 操作对齐测试：批量删除分组、递归列目录复用 ID、空文件拒绝、下载名、任务轮询（见 §4.7） |
+| `pkg/filemanager/driver/yun139/*_test.go` | **新增** 10 组测试（含真机集成、真机续期、登录/解密）+ `retry_test.go` 重试/占用单测 |
 | `contrib/yun139-login/main.go` | **新增** 登录 CLI，可写回存储策略 |
 | `inventory/types/types.go` | 加 `PolicyTypeYun139 = "yun139"`；`PolicySetting` 加 `YunChannel` |
 | `inventory/policy.go` | 加 `UpdateSecretKey()`（回写令牌 + 清缓存），抽出 `dropPolicyCache()` |
@@ -270,6 +272,37 @@ go run ./contrib/yun139-login -phone 13337121250 -code 123456 -db data\cloudreve
 真机验证记录（2026-11-03）：手机号 `13337121250` → 自动解滑块（答案 251）→ 短信 `403620` → 令牌 `1796307085739`（2026-12-03 到期）→ 渠道探测 `10200153` → 写入策略；`hcy/file/list` 正常。
 管理端接口验证：以 admin 会话调 `yun139/sms` 与 `yun139/login`，分别返回 `05010047 手机号格式错误` 与 `9441 验证码不正确`，证明路由与服务已通。
 
+### 4.6 断网重传与本地文件占用等待（`retry.go`）
+
+对齐官方客户端的两类韧性行为（`libcloud.so` 中的 `m_retryCount` / `m_retryDelay` / `CLOUD_ERR_LOCALFILE_OCCUPIED` / `CLOUD_ERR_SLICE_UPLOAD_RETRY_FAILED`）：
+
+| 场景 | 判定 | 策略 |
+|---|---|---|
+| 断网、超时、连接重置 | `net.Error` / `io.EOF` / `os.ErrDeadlineExceeded` | 指数退避重传，300ms 起、封顶 8s、最多 5 次 |
+| 网关 5xx、429、408 | `*transientError`（`call` 与 `putPartOnce` 内分类） | 同上，由上层重传 |
+| 业务错误（参数、摘要不符、空间不足） | `*apiError` | **不重试**，直接返回 |
+| 本地文件被占用 | `syscall.Errno`：Windows 32/33(/5)、类 Unix 11/13/16 | 独立等待额度：1s 起、封顶 15s、最多 30 轮（约 6 分钟），不消耗普通重试次数 |
+
+**只对幂等操作重试**：分片预签名 PUT（同分片重复写入是覆盖语义）、`callRead` 包装的只读接口（列目录 / 取下载地址 / 任务轮询）。
+`CreateFile`、`CreateFolder`、`Trash`、`Move`、`CompleteFile` 仍走 `call` 不自动重发——重发可能在云端留下重复占位对象或重名目录。
+`PutPart` 重传前会把 `io.Seeker` 复位到分片起点；读取器不可回退时不做重试，避免发出截断数据。
+
+`Driver.Put` 的中转路径用 `openFileWithOccupiedRetry()` 打开临时文件：刚写完的临时文件可能被杀软/索引器短暂独占，等待解除后再读，而不是直接判失败。
+
+### 4.7 其他操作对齐（2026-11-04 复核）
+
+| 操作 | 对齐前 | 对齐后 |
+|---|---|---|
+| 空文件上传 | 0 字节仍构造 1 个 `partSize=0` 的分片，由云端回 `04000002` | `Put` / `Token` 入口直接拒绝，报「不支持上传空文件」。依据：PC 客户端字符串 `The file size is 0, and uploading failed` |
+| 批量删除 | 逐文件 `Lookup`，每个路径都从根逐级解析并翻页，开销 O(文件数 × 深度) | 按父目录分组，每个父目录只解析一次、只列一次；同一目录下 N 个文件从 2N 次列目录降到 2 次 |
+| 递归列目录 | 每个子目录用路径重新调用 `List`，再从根逐级解析，开销 O(深度²) | 新增 `listDirByID()`，直接复用父列表返回的 `fileId` 展开，每个目录恰好列一次 |
+| 异步任务轮询 | 固定 60 × 500ms = 30s，大批量移动/删除会被误判超时（此时云端其实已执行成功） | 总预算 3 分钟，间隔按已等待时长从 300ms 放宽到 3s |
+| 下载文件名 | 恒用云端条目名，忽略 `GetSourceArgs.DisplayName`（与其他驱动行为不一致） | 指定 `DisplayName` 时优先使用，未指定回退条目名 |
+| 秒传清理 | —（复核确认无问题） | 秒传响应 `uploadId: null`，`CompleteUpload`/`CancelToken` 因此自动短路，不会误删已存在对象 |
+| 完成后会话 | —（复核确认无问题） | `CompleteUpload` 成功后从 KV 删除会话，`CancelToken` 不会再清理已完成文件 |
+
+**仍存在的差距**：分片预签名地址在创建会话时一次性下发，若大文件上传耗时超过地址有效期，前端重试会持续失败。官方客户端遇到该情况会重新申请上传地址（`bNeedGetUploadUrl` / `get upload url again`），当前接口没有"续签分片地址"的能力，需要新增一个刷新凭证的 API 才能对齐。
+
 
 ---
 
@@ -450,6 +483,16 @@ go test ./pkg/filemanager/driver/yun139/ -v -count=1
 - `TestEnsureFreshToken` — 入口续期决策：有效期充足零开销、临期但缺依赖只告警不阻断、已过期仍报错
 - `TestEnsureFreshTokenRotates` / `TestEnsureFreshTokenAdoptsRotated` — 入口续期全链路（httptest 假服务 + 假存储）：轮换 + 回写 + 二次进入不重复；库中已有新令牌时直接采用
 - `TestRefreshThrottle` — 进程内续期节流与按策略分锁
+- `TestBackoffDelay` / `TestIsRetryableTransportErr` / `TestIsFileOccupiedErr` — 退避计算、瞬时故障与业务错误的区分、跨平台占用判定
+- `TestWithTransportRetry*` — 重试成功、次数用尽、业务错误不重试、取消即中止
+- `TestPutPartRetriesAndRewinds` / `TestPutPartDoesNotRetryBusinessStatus` — 分片 PUT 断网重传且读取器复位；非瞬时状态码不重试
+- `TestCallReadRetriesGatewayError` / `TestCallClassifiesGatewayStatus` — 网关 5xx 分类与只读接口重试
+- `TestOpenFileWithOccupiedRetry*` — 占用等待入口：文件不存在快速失败、正常文件直接打开
+- `TestDeleteGroupsByParent` — 批量删除按父目录分组：3 次列目录完成 3 个文件 + 1 个不存在路径
+- `TestListRecursiveReusesResolvedIDs` — 递归列目录每个目录只列一次，且相对路径/目录标记正确
+- `TestPutRejectsEmptyFile` / `TestTokenRejectsEmptyFile` — 中转与直传都拒绝 0 字节文件
+- `TestSourceUsesDisplayName` / `TestSourceFallsBackToEntryName` — 下载名优先 DisplayName、回退条目名
+- `TestWaitTaskSucceedsImmediately` / `TestWaitTaskRespectsContext` — 任务轮询即时返回与可取消
 - `TestIntegrationRefreshToken` — **真机令牌续期**，默认跳过；`$env:YUN139_REFRESH="1"` 才跑，会打印新令牌供回写
 - `TestDecryptLoginPayload` / `TestSMSLoginFlow` / `TestSMSLoginWithoutUni` / `TestSMSLoginAPIError` — 登录与解密（httptest 假服务，不触网）
 - `TestCaptchaRoundTrip` / `TestSendSMSCodeWithCaptcha` — 滑块答案加解密与「命中 200059554 自动重发」
