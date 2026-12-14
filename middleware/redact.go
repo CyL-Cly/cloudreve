@@ -29,6 +29,9 @@ var sensitiveQueryKeys = map[string]struct{}{
 // /s/<id>/<password>.
 var shareShortLinkPattern = regexp.MustCompile(`^(/s/[^/]+)/[^/]+(/.*)?$`)
 
+// uploadCallbackPattern matches /api/v4/callback/<driver>/<session>/<key>.
+var uploadCallbackPattern = regexp.MustCompile(`^(/api/v4/callback/[^/]+/[^/]+)/[^/]+(/)?$`)
+
 // RedactURLPath returns a log-safe representation of a request path: the
 // password segment of share short links and any credential embedded in the
 // URL is replaced with REDACTED.
@@ -38,6 +41,10 @@ func RedactURLPath(path string) string {
 	}
 
 	if m := shareShortLinkPattern.FindStringSubmatch(path); m != nil {
+		return m[1] + "/" + redactedValue + m[2]
+	}
+
+	if m := uploadCallbackPattern.FindStringSubmatch(path); m != nil {
 		return m[1] + "/" + redactedValue + m[2]
 	}
 

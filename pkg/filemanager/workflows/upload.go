@@ -130,6 +130,7 @@ func (t *SlaveUploadTask) Do(ctx context.Context) (task.Status, error) {
 		t.Unlock()
 
 		defer func() {
+			completeSlaveUploadProgress(fileProgress, uploadProgress, file.Size)
 			atomic.AddInt64(&uploadCountProgress.Current, 1)
 			worker <- workerId
 			wg.Done()
@@ -140,7 +141,6 @@ func (t *SlaveUploadTask) Do(ctx context.Context) (task.Status, error) {
 		// payload cannot make the slave read arbitrary local files.
 		if err := t.validateSourcePath(file.Src); err != nil {
 			t.l.Warning("Refusing to open file %s: %s", file.Src, err)
-			atomic.AddInt64(&fileProgress.Current, file.Size)
 			ae.Add(path.Base(file.Src), err)
 			return
 		}
@@ -148,7 +148,6 @@ func (t *SlaveUploadTask) Do(ctx context.Context) (task.Status, error) {
 		handle, err := os.Open(filepath.FromSlash(file.Src))
 		if err != nil {
 			t.l.Warning("Failed to open file %s: %s", file.Src, err.Error())
-			atomic.AddInt64(&fileProgress.Current, file.Size)
 			ae.Add(path.Base(file.Src), fmt.Errorf("failed to open file: %w", err))
 			return
 		}
@@ -157,7 +156,6 @@ func (t *SlaveUploadTask) Do(ctx context.Context) (task.Status, error) {
 		if err != nil {
 			t.l.Warning("Failed to get file stat for %s: %s", file.Src, err.Error())
 			handle.Close()
-			atomic.AddInt64(&fileProgress.Current, file.Size)
 			ae.Add(path.Base(file.Src), fmt.Errorf("failed to get file stat: %w", err))
 			return
 		}
@@ -167,20 +165,15 @@ func (t *SlaveUploadTask) Do(ctx context.Context) (task.Status, error) {
 				Uri:  file.Uri,
 				Size: stat.Size(),
 			},
-			ProgressFunc: func(current, diff int64, total int64) {
-				atomic.AddInt64(&fileProgress.Current, diff)
-				atomic.AddInt64(&uploadCountProgress.Current, 1)
-				atomic.StoreInt64(&fileProgress.Total, total)
-			},
-			File:   handle,
-			Seeker: handle,
+			ProgressFunc: slaveUploadProgressFunc(fileProgress, uploadProgress),
+			File:         handle,
+			Seeker:       handle,
 		}
 
 		_, err = fm.Update(ctx, fileData, fs.WithNode(t.node), fs.WithStatelessUserID(t.state.UserID), fs.WithNoEntityType())
 		if err != nil {
 			handle.Close()
 			t.l.Warning("Failed to upload file %s: %s", file.Src, err.Error())
-			atomic.AddInt64(&uploadProgress.Current, file.Size)
 			ae.Add(path.Base(file.Src), fmt.Errorf("failed to upload file: %w", err))
 			return
 		}
@@ -236,6 +229,26 @@ func (t *SlaveUploadTask) Do(ctx context.Context) (task.Status, error) {
 	return task.StatusCompleted, nil
 }
 
+func slaveUploadProgressFunc(fileProgress, uploadProgress *queue.Progress) func(current, diff, total int64) {
+	return func(_, diff, total int64) {
+		atomic.AddInt64(&fileProgress.Current, diff)
+		atomic.AddInt64(&uploadProgress.Current, diff)
+		atomic.StoreInt64(&fileProgress.Total, total)
+	}
+}
+
+// completeSlaveUploadProgress finishes terminal byte accounting without
+// counting bytes already reported by ProgressFunc a second time.
+func completeSlaveUploadProgress(fileProgress, uploadProgress *queue.Progress, size int64) {
+	remaining := size - atomic.LoadInt64(&fileProgress.Current)
+	if remaining <= 0 {
+		return
+	}
+
+	atomic.AddInt64(&fileProgress.Current, remaining)
+	atomic.AddInt64(&uploadProgress.Current, remaining)
+}
+
 // validateSourcePath ensures a task-supplied source path resolves inside the
 // task's temp folder. Compressed archives and remote-download files always land
 // there, so anything outside is either tampering or a bug.
@@ -263,7 +276,8 @@ func (t *SlaveUploadTask) validateSourcePath(src string) error {
 	return nil
 }
 
-func (m *SlaveUploadTask) Progress(ctx context.Context) queue.Progresses {	m.Lock()
+func (m *SlaveUploadTask) Progress(ctx context.Context) queue.Progresses {
+	m.Lock()
 	defer m.Unlock()
 
 	res := make(queue.Progresses)

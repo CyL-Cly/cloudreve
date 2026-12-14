@@ -17,7 +17,6 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/gofrs/uuid"
 	"github.com/samber/lo"
-	"strconv"
 	"strings"
 )
 
@@ -93,17 +92,14 @@ func (s *FinishPasskeyLoginService) FinishPasskeyLogin(c *gin.Context) (*ent.Use
 	kv := dep.KV()
 	userClient := dep.UserClient()
 
-	sessionDataRaw, ok := kv.Get(fmt.Sprintf("%s%s", authnSessionKey, s.SessionID))
+	sessionDataRaw, ok := kv.Take(fmt.Sprintf("%s%s", authnSessionKey, s.SessionID))
 	if !ok {
 		return nil, serializer.NewError(serializer.CodeNotFound, "Session not found", nil)
 	}
 
-	// Consume the challenge immediately: the stored key is derived from the
-	// session ID, not from the response payload. Deleting the wrong key left
-	// the challenge valid for its whole TTL and allowed replaying a captured
-	// assertion.
-	if err := kv.Delete(authnSessionKey, s.SessionID); err != nil {
-		return nil, serializer.NewError(serializer.CodeInternalSetting, "Failed to consume authentication session", err)
+	sessionData, ok := sessionDataRaw.(webauthn.SessionData)
+	if !ok {
+		return nil, serializer.NewError(serializer.CodeInternalSetting, "Invalid authentication session data", nil)
 	}
 
 	webAuthn, err := dep.WebAuthn(c)
@@ -111,7 +107,6 @@ func (s *FinishPasskeyLoginService) FinishPasskeyLogin(c *gin.Context) (*ent.Use
 		return nil, serializer.NewError(serializer.CodeInternalSetting, "Failed to initialize WebAuthn", err)
 	}
 
-	sessionData := sessionDataRaw.(webauthn.SessionData)
 	pcc, err := protocol.ParseCredentialRequestResponseBody(strings.NewReader(s.Response))
 	if err != nil {
 		return nil, serializer.NewError(serializer.CodeParamErr, "Failed to parse request", err)
@@ -236,19 +231,21 @@ func (s *FinishPasskeyRegisterService) FinishPasskeyRegister(c *gin.Context) (*P
 	kv := dep.KV()
 	u := inventory.UserFromContext(c)
 
-	sessionDataRaw, ok := kv.Get(fmt.Sprintf("%s%d", authnSessionKey, u.ID))
+	sessionDataRaw, ok := kv.Take(fmt.Sprintf("%s%d", authnSessionKey, u.ID))
 	if !ok {
 		return nil, serializer.NewError(serializer.CodeNotFound, "Session not found", nil)
 	}
 
-	_ = kv.Delete(authnSessionKey, strconv.Itoa(u.ID))
+	sessionData, ok := sessionDataRaw.(webauthn.SessionData)
+	if !ok {
+		return nil, serializer.NewError(serializer.CodeInternalSetting, "Invalid authentication session data", nil)
+	}
 
 	webAuthn, err := dep.WebAuthn(c)
 	if err != nil {
 		return nil, serializer.NewError(serializer.CodeInternalSetting, "Failed to initialize WebAuthn", err)
 	}
 
-	sessionData := sessionDataRaw.(webauthn.SessionData)
 	pcc, err := protocol.ParseCredentialCreationResponseBody(strings.NewReader(s.Response))
 	if err != nil {
 		return nil, serializer.NewError(serializer.CodeParamErr, "Failed to parse request", err)

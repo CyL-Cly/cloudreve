@@ -135,30 +135,26 @@ func Commit(tx *Tx) error {
 	return err
 }
 
-// CommitWithStorageDiff commits the transaction and applies the accumulated
-// storage diff. Only the outermost (non-inherited) transaction performs the
-// commit and the storage mutation.
+// CommitWithStorageDiff applies the accumulated storage diff and commits the
+// surrounding transaction atomically. Only the outermost (non-inherited)
+// transaction performs the storage mutation and commit.
 //
-// Quota enforcement is done UPFRONT via Tx.ReserveStorage, not here. This
-// function's role is to (a) commit the tx, and (b) apply any residual
-// storage diff produced by CreateEntity / CapEntities / etc. Tx.ReserveStorage
-// pre-emits a matching negative diff, so pre-reserved sizes are netted out
-// against the positive diff CreateEntity appends later. Residual is applied
-// AFTER commit via ApplyStorageDiff (auto-commit, safe to retry on
-// deadlock).
-func CommitWithStorageDiff(ctx context.Context, tx *Tx, l logging.Logger, uc UserClient) error {
-	committed, err := commit(tx)
-	if err != nil {
-		return err
+// Quota enforcement is done UPFRONT via Tx.ReserveStorage, not here.
+// Tx.ReserveStorage pre-emits a matching negative diff, so pre-reserved sizes
+// are netted out against the positive diff CreateEntity appends later. The
+// residual diff must use the same transaction client: applying it after commit
+// would leave file records and user storage inconsistent if the update failed.
+func CommitWithStorageDiff(ctx context.Context, tx *Tx, _ logging.Logger, uc UserClient) error {
+	if !tx.inherited {
+		txUc := uc.SetClient(tx.tx.Client()).(UserClient)
+		if err := applyStorageDiff(ctx, txUc, tx.storageDiff, false); err != nil {
+			if rollbackErr := Rollback(tx); rollbackErr != nil {
+				return fmt.Errorf("failed to apply storage diff: %w (rollback failed: %v)", err, rollbackErr)
+			}
+			return fmt.Errorf("failed to apply storage diff: %w", err)
+		}
 	}
 
-	if !committed {
-		return nil
-	}
-
-	if err := uc.ApplyStorageDiff(ctx, tx.storageDiff); err != nil {
-		l.Error("Failed to apply storage diff", "error", err)
-	}
-
-	return nil
+	_, err := commit(tx)
+	return err
 }

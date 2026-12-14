@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"sort"
 	"strings"
 	"time"
 
@@ -260,11 +261,31 @@ func (c *userClient) Delete(ctx context.Context, uid int) error {
 }
 
 func (c *userClient) ApplyStorageDiff(ctx context.Context, diffs StorageDiff) error {
+	return applyStorageDiff(ctx, c, diffs, true)
+}
+
+// applyStorageDiff updates users in a stable order to reduce lock-order
+// deadlocks. Retries are only safe for the public auto-commit entry point; a
+// transaction-scoped update must return the error so its caller can roll back.
+func applyStorageDiff(ctx context.Context, uc UserClient, diffs StorageDiff, retry bool) error {
 	ae := serializer.NewAggregateError()
-	for uid, diff := range diffs {
-		err := runWithDeadlockRetry(func() error {
-			return c.client.User.Update().Where(user.ID(uid)).AddStorage(diff).Exec(ctx)
-		})
+	uids := make([]int, 0, len(diffs))
+	for uid := range diffs {
+		uids = append(uids, uid)
+	}
+	sort.Ints(uids)
+
+	for _, uid := range uids {
+		diff := diffs[uid]
+		update := func() error {
+			return uc.GetClient().User.Update().Where(user.ID(uid)).AddStorage(diff).Exec(ctx)
+		}
+		var err error
+		if retry {
+			err = runWithDeadlockRetry(update)
+		} else {
+			err = update()
+		}
 		if err != nil {
 			ae.Add(fmt.Sprintf("%d", uid), fmt.Errorf("failed to apply storage diff for user %d: %w", uid, err))
 		}

@@ -351,16 +351,15 @@ func (m *RemoteDownloadTask) slaveTransfer(ctx context.Context, dep dependency.D
 				continue
 			}
 
-			dst := dstUri.JoinRaw(sanitizeFileName(f.Name))
 			// SECURITY: the file name is attacker controlled (torrent/magnet
 			// metadata). resolveWithinRoot rejects traversal segments and
 			// verifies the resolved path stays under the download directory.
 			src, err := resolveWithinRoot(m.state.Status.SavePath, f.Name)
 			if err != nil {
-				m.l.Warning("Skipping file with unsafe name %q: %s", f.Name, err)
-				continue
+				return task.StatusError, fmt.Errorf("invalid download file name %q: %s (%w)", f.Name, err, queue.CriticalErr)
 			}
 
+			dst := dstUri.JoinRaw(sanitizeFileName(f.Name))
 			payload.Files = append(payload.Files, SlaveUploadEntity{
 				Src:   src,
 				Uri:   dst,
@@ -694,4 +693,3 @@ func (m *RemoteDownloadTask) Progress(ctx context.Context) queue.Progresses {
 
 	return merged
 }
-

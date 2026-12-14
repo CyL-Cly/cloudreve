@@ -494,7 +494,9 @@ func isUnfinishedPlaceholder(file *File) bool {
 	}
 	entities := file.Entities()
 	if len(entities) == 0 {
-		return false
+		// A failed retry of a reused placeholder removes its replacement entity.
+		// With no committed version, the empty record must remain retryable.
+		return true
 	}
 	for _, e := range entities {
 		if e.UploadSessionID() == nil {

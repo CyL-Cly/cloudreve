@@ -52,13 +52,25 @@ func (service *UserResetService) Reset(c *gin.Context) (*User, error) {
 	kv := dep.KV()
 	uid := hashid.FromContext(c)
 
-	resetSession, ok := kv.Get(fmt.Sprintf("user_reset_%d", uid))
-	if !ok || resetSession.(string) != service.Secret {
+	resetSessionRaw, ok := kv.Get(fmt.Sprintf("%s%d", userResetPrefix, uid))
+	if !ok {
 		return nil, serializer.NewError(serializer.CodeTempLinkExpired, "Link is expired", nil)
 	}
 
-	if err := kv.Delete(fmt.Sprintf("user_reset_%d", uid)); err != nil {
-		return nil, serializer.NewError(serializer.CodeInternalSetting, "Failed to delete reset session", err)
+	resetSession, ok := resetSessionRaw.(string)
+	if !ok || resetSession != service.Secret {
+		return nil, serializer.NewError(serializer.CodeTempLinkExpired, "Link is expired", nil)
+	}
+
+	// Take is the atomic redemption point. Validate the consumed value again in
+	// case another reset request replaced the token after the preliminary Get.
+	resetSessionRaw, ok = kv.Take(fmt.Sprintf("%s%d", userResetPrefix, uid))
+	if !ok {
+		return nil, serializer.NewError(serializer.CodeTempLinkExpired, "Link is expired", nil)
+	}
+	resetSession, ok = resetSessionRaw.(string)
+	if !ok || resetSession != service.Secret {
+		return nil, serializer.NewError(serializer.CodeTempLinkExpired, "Link is expired", nil)
 	}
 
 	u, err := userClient.GetActiveByID(c, uid)

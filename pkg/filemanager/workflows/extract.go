@@ -350,17 +350,11 @@ func (m *ExtractArchiveTask) masterExtractArchive(ctx context.Context, dep depen
 		extractor = sevenZipExtractor
 	}
 
-	needSkipToCursor := false
-	if m.state.ProcessedCursor != "" {
-		needSkipToCursor = true
-	}
-
 	// SECURITY: the limit above only bounds the *archive* size. A small archive
 	// can still expand into an unbounded amount of data (zip bomb), so the total
 	// uncompressed output must be accounted for here and the extraction aborted
 	// as soon as it exceeds the same budget.
-	decompressLimit := user.Edges.Group.Settings.DecompressSize
-	var extractedSize int64
+	entryGate := newArchiveEntryGate(dst, m.state.ProcessedCursor, m.state.FileMask, user.Edges.Group.Settings.DecompressSize)
 
 	m.Lock()
 	m.progress[ProgressTypeExtractCount] = &queue.Progress{}
@@ -369,50 +363,38 @@ func (m *ExtractArchiveTask) masterExtractArchive(ctx context.Context, dep depen
 
 	// extract and upload
 	err = extractor.Extract(ctx, readStream, func(ctx context.Context, f archives.FileInfo) error {
-		if decompressLimit > 0 && !f.FileInfo.IsDir() {
-			total := atomic.AddInt64(&extractedSize, f.Size())
-			if total < 0 || total > decompressLimit {
-				m.l.Warning("Extracted size exceeds the limit %d, aborting...", decompressLimit)
-				// A non-critical error aborts the extractor without retrying the
-				// whole archive: retrying would only burn the same budget again.
-				return fmt.Errorf("extracted size exceeds the limit %d", decompressLimit)
-			}
+		decision, err := entryGate.check(f)
+		if err != nil {
+			m.l.Warning("%s, aborting...", err)
+			// A non-critical error aborts the extractor without retrying the
+			// whole archive: retrying would only burn the same budget again.
+			return err
 		}
 
-		if needSkipToCursor && f.NameInArchive != m.state.ProcessedCursor {
+		switch decision.action {
+		case archiveEntrySkipProcessed:
 			atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 			atomic.AddInt64(&m.progress[ProgressTypeExtractSize].Current, f.Size())
 			m.l.Info("File %q already processed, skipping...", f.NameInArchive)
 			return nil
-		}
-
-		// Found cursor, start from cursor +1
-		if m.state.ProcessedCursor == f.NameInArchive {
+		case archiveEntrySkipCursor:
 			atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 			atomic.AddInt64(&m.progress[ProgressTypeExtractSize].Current, f.Size())
-			needSkipToCursor = false
 			return nil
-		}
-
-		rawPath := util.FormSlash(f.NameInArchive)
-		savePath := dst.JoinRaw(rawPath)
-
-		// If file mask is not empty, check if the path is in the mask
-		if len(m.state.FileMask) > 0 && !isFileInMask(rawPath, m.state.FileMask) {
+		case archiveEntrySkipMask:
 			m.l.Warning("File %q is not in the mask, skipping...", f.NameInArchive)
 			atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 			atomic.AddInt64(&m.progress[ProgressTypeExtractSize].Current, f.Size())
 			return nil
-		}
-
-		// Check if path is legit
-		if !strings.HasPrefix(savePath.Path(), util.FillSlash(path.Clean(dst.Path()))) {
+		case archiveEntrySkipPath:
 			m.l.Warning("Path %q is not legit, skipping...", f.NameInArchive)
 			atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 			atomic.AddInt64(&m.progress[ProgressTypeExtractSize].Current, f.Size())
 			return nil
 		}
 
+		rawPath := decision.rawPath
+		savePath := decision.savePath
 		if f.FileInfo.IsDir() {
 			_, err := fm.Create(ctx, savePath, types.FileTypeFolder)
 			if err != nil {
@@ -421,6 +403,7 @@ func (m *ExtractArchiveTask) masterExtractArchive(ctx context.Context, dep depen
 
 			atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 			m.state.ProcessedCursor = f.NameInArchive
+			entryGate.markProcessed(f.NameInArchive)
 			return nil
 		}
 
@@ -452,6 +435,7 @@ func (m *ExtractArchiveTask) masterExtractArchive(ctx context.Context, dep depen
 
 		atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 		m.state.ProcessedCursor = f.NameInArchive
+		entryGate.markProcessed(f.NameInArchive)
 		return nil
 	})
 
@@ -752,58 +736,40 @@ func (m *SlaveExtractArchiveTask) Do(ctx context.Context) (task.Status, error) {
 		extractor = sevenZipExtractor
 	}
 
-	needSkipToCursor := false
-	if m.state.ProcessedCursor != "" {
-		needSkipToCursor = true
-	}
-
 	// SECURITY: bound the total uncompressed output, not just the archive size,
 	// so a decompression bomb cannot exhaust the slave's disk or storage quota.
-	decompressLimit := m.state.DecompressLimit
-	var extractedSize int64
+	entryGate := newArchiveEntryGate(dst, m.state.ProcessedCursor, m.state.FileMask, m.state.DecompressLimit)
 
 	// 3. Extract and upload
 	err = extractor.Extract(ctx, readStream, func(ctx context.Context, f archives.FileInfo) error {
-		if decompressLimit > 0 && !f.FileInfo.IsDir() {
-			total := atomic.AddInt64(&extractedSize, f.Size())
-			if total < 0 || total > decompressLimit {
-				m.l.Warning("Extracted size exceeds the limit %d, aborting...", decompressLimit)
-				return fmt.Errorf("extracted size exceeds the limit %d", decompressLimit)
-			}
+		decision, err := entryGate.check(f)
+		if err != nil {
+			m.l.Warning("%s, aborting...", err)
+			return err
 		}
 
-		if needSkipToCursor && f.NameInArchive != m.state.ProcessedCursor {
+		switch decision.action {
+		case archiveEntrySkipProcessed:
 			atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 			atomic.AddInt64(&m.progress[ProgressTypeExtractSize].Current, f.Size())
 			m.l.Info("File %q already processed, skipping...", f.NameInArchive)
 			return nil
-		}
-
-		// Found cursor, start from cursor +1
-		if m.state.ProcessedCursor == f.NameInArchive {
+		case archiveEntrySkipCursor:
 			atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 			atomic.AddInt64(&m.progress[ProgressTypeExtractSize].Current, f.Size())
-			needSkipToCursor = false
 			return nil
-		}
-
-		rawPath := util.FormSlash(f.NameInArchive)
-		savePath := dst.JoinRaw(rawPath)
-
-		// If file mask is not empty, check if the path is in the mask
-		if len(m.state.FileMask) > 0 && !isFileInMask(rawPath, m.state.FileMask) {
+		case archiveEntrySkipMask:
 			m.l.Debug("File %q is not in the mask, skipping...", f.NameInArchive)
 			return nil
-		}
-
-		// Check if path is legit
-		if !strings.HasPrefix(savePath.Path(), util.FillSlash(path.Clean(dst.Path()))) {
+		case archiveEntrySkipPath:
 			atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 			atomic.AddInt64(&m.progress[ProgressTypeExtractSize].Current, f.Size())
 			m.l.Warning("Path %q is not legit, skipping...", f.NameInArchive)
 			return nil
 		}
 
+		rawPath := decision.rawPath
+		savePath := decision.savePath
 		if f.FileInfo.IsDir() {
 			_, err := fm.Create(ctx, savePath, types.FileTypeFolder, fs.WithNode(m.node), fs.WithStatelessUserID(m.state.UserID))
 			if err != nil {
@@ -812,6 +778,7 @@ func (m *SlaveExtractArchiveTask) Do(ctx context.Context) (task.Status, error) {
 
 			atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 			m.state.ProcessedCursor = f.NameInArchive
+			entryGate.markProcessed(f.NameInArchive)
 			return nil
 		}
 
@@ -843,6 +810,7 @@ func (m *SlaveExtractArchiveTask) Do(ctx context.Context) (task.Status, error) {
 
 		atomic.AddInt64(&m.progress[ProgressTypeExtractCount].Current, 1)
 		m.state.ProcessedCursor = f.NameInArchive
+		entryGate.markProcessed(f.NameInArchive)
 		return nil
 	})
 
@@ -866,6 +834,77 @@ func (m *SlaveExtractArchiveTask) Progress(ctx context.Context) queue.Progresses
 	m.Lock()
 	defer m.Unlock()
 	return m.progress
+}
+
+type archiveEntryAction int
+
+const (
+	archiveEntryProcess archiveEntryAction = iota
+	archiveEntrySkipProcessed
+	archiveEntrySkipCursor
+	archiveEntrySkipMask
+	archiveEntrySkipPath
+)
+
+type archiveEntryDecision struct {
+	action   archiveEntryAction
+	rawPath  string
+	savePath *fs.URI
+}
+
+type archiveEntryGate struct {
+	dst              *fs.URI
+	processedCursor  string
+	needSkipToCursor bool
+	fileMask         []string
+	decompressLimit  int64
+	extractedSize    int64
+}
+
+func newArchiveEntryGate(dst *fs.URI, processedCursor string, fileMask []string, decompressLimit int64) *archiveEntryGate {
+	return &archiveEntryGate{
+		dst:              dst,
+		processedCursor:  processedCursor,
+		needSkipToCursor: processedCursor != "",
+		fileMask:         fileMask,
+		decompressLimit:  decompressLimit,
+	}
+}
+
+func (g *archiveEntryGate) markProcessed(name string) {
+	g.processedCursor = name
+}
+
+func (g *archiveEntryGate) check(f archives.FileInfo) (archiveEntryDecision, error) {
+	if g.needSkipToCursor && f.NameInArchive != g.processedCursor {
+		return archiveEntryDecision{action: archiveEntrySkipProcessed}, nil
+	}
+
+	if g.processedCursor == f.NameInArchive {
+		g.needSkipToCursor = false
+		return archiveEntryDecision{action: archiveEntrySkipCursor}, nil
+	}
+
+	rawPath := util.FormSlash(f.NameInArchive)
+	savePath := g.dst.JoinRaw(rawPath)
+	if len(g.fileMask) > 0 && !isFileInMask(rawPath, g.fileMask) {
+		return archiveEntryDecision{action: archiveEntrySkipMask}, nil
+	}
+
+	if !strings.HasPrefix(savePath.Path(), util.FillSlash(path.Clean(g.dst.Path()))) {
+		return archiveEntryDecision{action: archiveEntrySkipPath}, nil
+	}
+
+	// Only entries that will actually be extracted consume the budget. In
+	// particular, retries must not charge entries before the saved cursor again.
+	if g.decompressLimit > 0 && !f.FileInfo.IsDir() {
+		total := atomic.AddInt64(&g.extractedSize, f.Size())
+		if total < 0 || total > g.decompressLimit {
+			return archiveEntryDecision{}, fmt.Errorf("extracted size exceeds the limit %d", g.decompressLimit)
+		}
+	}
+
+	return archiveEntryDecision{action: archiveEntryProcess, rawPath: rawPath, savePath: savePath}, nil
 }
 
 func isFileInMask(path string, mask []string) bool {

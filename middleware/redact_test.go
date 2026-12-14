@@ -71,6 +71,11 @@ func TestRedactURLPath(t *testing.T) {
 			want: "/s/abc123/REDACTED",
 		},
 		{
+			name: "OAuth callback is untouched",
+			in:   "/api/v4/callback/googledrive/auth",
+			want: "/api/v4/callback/googledrive/auth",
+		},
+		{
 			name: "unrelated path is untouched",
 			in:   "/api/v4/file/download",
 			want: "/api/v4/file/download",
@@ -81,6 +86,19 @@ func TestRedactURLPath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := RedactURLPath(tc.in); got != tc.want {
 				t.Fatalf("RedactURLPath(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRedactUploadCallbackPath(t *testing.T) {
+	providers := []string{"remote", "oss", "upyun", "onedrive", "yun139", "cos", "s3", "ks3", "obs", "qiniu"}
+	for _, provider := range providers {
+		t.Run(provider, func(t *testing.T) {
+			path := "/api/v4/callback/" + provider + "/session-id/callback-secret"
+			want := "/api/v4/callback/" + provider + "/session-id/REDACTED"
+			if got := RedactURLPath(path); got != want {
+				t.Fatalf("RedactURLPath(%q) = %q, want %q", path, got, want)
 			}
 		})
 	}

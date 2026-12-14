@@ -48,3 +48,15 @@ func TestIsUnfinishedPlaceholder(t *testing.T) {
 		t.Fatal("a file with a committed entity must not be reused")
 	}
 }
+
+func TestIsUnfinishedPlaceholderAfterFailedReuse(t *testing.T) {
+	// A failed retry removes its replacement entity. The file has never had a
+	// committed version, so the next attempt must still be allowed to reuse it.
+	reused := &File{Model: &ent.File{
+		Type: int(types.FileTypeFile),
+		Size: 0,
+	}}
+	if !isUnfinishedPlaceholder(reused) {
+		t.Fatal("a never-committed file left without entities by a failed retry must be reusable")
+	}
+}

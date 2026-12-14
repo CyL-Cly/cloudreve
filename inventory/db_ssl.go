@@ -78,15 +78,17 @@ func resolvePostgresSSLMode(configured string) (sslMode, error) {
 // registered custom TLS config. A custom name is passed through so operators can
 // supply certificates via mysql.RegisterTLSConfig.
 func resolveMySQLTLS(configured string) (param string, description string, err error) {
-	value := strings.ToLower(strings.TrimSpace(configured))
+	value := strings.TrimSpace(configured)
 	if value == "" {
 		return "false", "false (no TLS; set [Database] SSLMode=preferred or true to encrypt)", nil
 	}
 
 	value = strings.TrimPrefix(value, "?")
-	value = strings.TrimPrefix(value, "tls=")
+	if len(value) >= len("tls=") && strings.EqualFold(value[:len("tls=")], "tls=") {
+		value = value[len("tls="):]
+	}
 
-	switch value {
+	switch strings.ToLower(value) {
 	case "false", "0", "off", postgresSSLDisable:
 		return "false", "false", nil
 	case "true", "1", "on", postgresSSLRequire:
